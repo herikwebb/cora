@@ -698,18 +698,18 @@ func TestReadCodexTelemetryMarksMixedTurnThinkingPartial(t *testing.T) {
 	}
 }
 
-func TestLookPathWithFallback(t *testing.T) {
+func TestCodexCandidatesWithoutPATH(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", t.TempDir())
 
-	got, err := lookPathWithFallback("codex", []string{executable})
+	got, err := codexCandidates(nil, "codex", []string{executable})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != executable {
+	if len(got) != 1 || got[0] != executable {
 		t.Fatalf("resolved path = %q, want %q", got, executable)
 	}
 }

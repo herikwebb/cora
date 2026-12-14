@@ -1218,7 +1218,7 @@ func runReviewerAdapters(queueParent context.Context, execution *executionBudget
 				return
 			}
 			result := adapter.Review(reviewerCtx, provider.Request{
-				RepoRoot:        workspace.Root,
+				RepoRoot:        repo.Root,
 				WorkDir:         workspace.Root,
 				RuntimeDir:      runtimeDir,
 				RecoveryDir:     recoveryDir,
@@ -2119,6 +2119,9 @@ func reviewerFinishedProgress(result model.ReviewerResult, configuredBlocking ..
 		result.Reviewer, status, formatDuration(result.ExecutionDuration.Duration),
 		formatDuration(result.QueueDuration.Duration), formatDuration(result.Duration.Duration),
 		blockingFindings, nonBlockingFindings, formatReviewerUsage(result))
+	if result.Tool != "" {
+		message += fmt.Sprintf(" cli=%q version=%q", result.Tool, result.ToolVersion)
+	}
 	if failure := strings.Join(strings.Fields(result.Error), " "); failure != "" {
 		message += ": " + failure
 	}

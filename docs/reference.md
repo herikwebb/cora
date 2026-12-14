@@ -53,9 +53,38 @@ Gemini is an optional third reviewer.
 | Claude | `opus` | `high` | 1 |
 | Gemini (optional) | `gemini-2.5-pro` | Not supported | 1 |
 
-Codex requires a ChatGPT login by default. On macOS, CORA can find the Codex CLI
-bundled with ChatGPT when `codex` is not on `PATH`. Claude requires first-party
+By default Codex must report `Logged in using ChatGPT` on stdout or stderr.
+Ambiguous or conflicting login messages fail the billing check.
+API billing opt-in also accepts an affirmative API-key login.
+Claude requires first-party
 Claude.ai subscription authentication by default.
+
+For the default `codex` command, reviews and auto-fix compare the first executable
+on `PATH` with the CLIs bundled in ChatGPT.app and Codex.app in `/Applications`
+and `~/Applications`. CORA prefers a CLI that lists the configured model and
+effort, then the newest version, including prerelease order. Equal versions and
+ties with an unrecognized version favor `PATH`. Use a full path or a custom
+command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
+Codex commands must be outside the checkout and disposable workspace,
+including any intermediate symlinks. Codex subprocesses omit relative
+directories and directories inside either tree from `PATH`. Script wrappers
+must also use an external interpreter, including when `/usr/bin/env` finds it
+on the filtered `PATH`.
+A pinned wrapper that rejects or times out on `--version` must still pass the
+login check. Its version and model support stay unknown. If every automatically
+discovered CLI fails its version check, CORA reports the last failure.
+If the preferred automatic choice fails the login or billing check, CORA
+tries the next CLI that confirms support for the same model and effort. Pinned
+commands stay exclusive. Review progress and `cora show` include the selected
+executable and version.
+
+CORA reads each recognized Codex CLI's local catalog with
+`codex debug models --bundled`. A listed model with an incompatible effort
+stops that reviewer before a model request unless a newer CLI has an
+unreadable catalog. In that case CORA uses the newer CLI with compatibility
+marked unknown. Unlisted models and unavailable catalogs remain unverified
+because account access and custom API models can differ from the bundled
+catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 Codex also accepts `none`, `minimal`, and `ultra`. Ultra runs keep their session

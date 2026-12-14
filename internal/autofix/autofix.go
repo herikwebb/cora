@@ -717,7 +717,9 @@ func (r Runner) runAgent(ctx context.Context, repo gitx.Repo, loopRecord record.
 	attempt.PromptHash = hash([]byte(prompt))
 	attempt.PolicyHash = hash([]byte(codingAgentPolicy))
 	attempt.BeforeDiffHash = target.DiffHash
-	if attempt.Status != "completed" {
+	// Only provider execution failures can describe a rejected coding turn.
+	// Local setup errors may include arbitrary executable and model names.
+	if attempt.Status != "completed" && attempt.FailureKind == "" {
 		if retryAt, quota := provider.QuotaRetryAt(attempt.Error, agentStarted); quota {
 			attempt.FailureKind = "quota"
 			attempt.Retryable = true
