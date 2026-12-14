@@ -1654,7 +1654,7 @@ func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
 		return model.ReviewReport{}, fmt.Errorf("invalid findings: %w", err)
 	}
 	for i, finding := range findings {
-		if _, err := requiredReportFields(finding, fmt.Sprintf("finding %d", i), "change_relation"); err != nil {
+		if _, err := requiredReportFields(finding, fmt.Sprintf("finding %d", i), "change_relation", "kind"); err != nil {
 			return model.ReviewReport{}, err
 		}
 	}
