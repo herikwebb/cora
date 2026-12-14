@@ -173,6 +173,34 @@ func (r Repo) createTemporaryWorkspace(ctx context.Context, headSHA string) (Wor
 	return Workspace{Root: worktree, repository: r, parent: parent, temporary: true, linked: true}, nil
 }
 
+// isolatedClone imports only the operator's ownership exceptions for the
+// local clone. Query from the same directory Git would use for clone. Keep
+// empty entries (resets) and expand home paths before changing HOME.
+func (r Repo) isolatedClone(ctx context.Context, dir string, env []string, dest string, options ...string) error {
+	out, stderr, result := gitCapture(ctx, dir, nil, "config", "--show-scope", "--null", "--path", "--get-all", "safe.directory")
+	if result.Err != nil && result.ExitCode != 1 { // No configured value exits 1.
+		return fmt.Errorf("read Git ownership settings: %s", firstGitError(string(stderr), result.Err))
+	}
+	var args []string
+	for len(out) > 0 {
+		scope, rest, ok := bytes.Cut(out, []byte{0})
+		value, tail, complete := bytes.Cut(rest, []byte{0})
+		if !ok || !complete {
+			return errors.New("incomplete Git ownership settings")
+		}
+		switch string(scope) {
+		case "system", "global", "command":
+			args = append(args, "-c", "safe.directory="+string(value))
+		}
+		out = tail
+	}
+	args = append(args, "clone", "--no-checkout", "--template=")
+	args = append(args, options...)
+	args = append(args, "--", r.Root, dest)
+	_, err := gitBytesEnv(ctx, dir, env, args...)
+	return err
+}
+
 func (r Repo) createDisposableClone(ctx context.Context, headSHA string) (Workspace, error) {
 	parent, err := os.MkdirTemp("", "cora-disposable-")
 	if err != nil {
@@ -188,7 +216,7 @@ func (r Repo) createDisposableClone(ctx context.Context, headSHA string) (Worksp
 	if err != nil {
 		return cleanup(err)
 	}
-	if _, err := gitBytesEnv(ctx, parent, workspace.gitEnv, "clone", "--quiet", "--no-checkout", "--no-hardlinks", "--template=", "--", r.Root, workspace.Root); err != nil {
+	if err := r.isolatedClone(ctx, parent, workspace.gitEnv, workspace.Root, "--quiet", "--no-hardlinks"); err != nil {
 		return cleanup(fmt.Errorf("clone disposable workspace: %w", err))
 	}
 	if _, err := gitBytesEnv(ctx, workspace.Root, workspace.gitEnv, "remote", "remove", "origin"); err != nil {
