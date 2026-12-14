@@ -59,7 +59,7 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 	limited := fakeCodexCatalog(t, "0.181.0", strings.ReplaceAll(catalog, "ultra", "high"))
 	unknown := fakeCodexCatalog(t, "0.200.0", "invalid")
 	t.Setenv("PATH", filepath.Dir(old))
-	paths, err := codexCandidates("codex", []string{newer, unlisted, limited, unknown, old})
+	paths, err := codexCandidates(nil, "codex", []string{newer, unlisted, limited, unknown, old})
 	if err != nil || !slices.Equal(paths, []string{old, newer, unlisted, limited, unknown}) {
 		t.Fatalf("paths = %v, %v", paths, err)
 	}
@@ -93,10 +93,10 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 			t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
 		}
 	}
-	if _, err := codexCandidates("missing-wrapper", paths); err == nil {
+	if _, err := codexCandidates(nil, "missing-wrapper", paths); err == nil {
 		t.Fatal("missing custom command fell back to bundled Codex")
 	}
-	pinned, err := codexCandidates(old, paths)
+	pinned, err := codexCandidates(nil, old, paths)
 	if err != nil || !slices.Equal(pinned, []string{old}) {
 		t.Fatalf("explicit path must pin the executable, got %v, %v", pinned, err)
 	}
@@ -195,7 +195,7 @@ esac
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := checkCodex(ctx, path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
+	if _, err := checkCodex(ctx, "", path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ignored caller cancellation: %v", err)
 	}
 	for _, tt := range []struct{ login, want string }{
@@ -260,7 +260,7 @@ esac
 	ok := "echo 'Logged in using ChatGPT'"
 	old := cli("0.177.4", "ultra", ok)
 	bundle := cli("0.179.0", "ultra", "echo 'Not logged in' >&2; exit 1")
-	billed := cli("0.178.0", "ultra", "echo 'Logged in using an API key'")
+	billed := cli("0.178.0", "ultra", "echo 'Logged in using an API key'; echo 'Using CLI from ChatGPT.app' >&2")
 	incompatible := cli("0.180.0", "high", ok)
 	selection, err := selectCodex(t.Context(), []string{old, bundle, billed, incompatible}, dir, nil, "m", "ultra", false)
 	if err != nil || selection.Tool != bundle {
@@ -271,7 +271,7 @@ esac
 	if _, err := selection.authenticate(ctx, dir, nil, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("authentication ignored cancellation: %v", err)
 	}
-	if got, err := checkCodex(t.Context(), bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
+	if got, err := checkCodex(t.Context(), "", bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
 		t.Fatalf("pinned CLI did not keep its own failure: %+v, %v", got, err)
 	}
 	for _, path := range []string{old, billed} {
@@ -294,5 +294,75 @@ esac
 	}
 	if _, err := os.Stat(incompatible + ".called"); !os.IsNotExist(err) {
 		t.Fatal("tried incompatible CLI")
+	}
+}
+
+func TestCodexCandidatesExcludeCheckoutAndWorkspaceBundles(t *testing.T) {
+	trusted := fakeCodexCatalog(t, "0.177.4", `{"models":[{"slug":"m"}]}`)
+	t.Setenv("PATH", filepath.Dir(trusted))
+	source, workspace, external := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", source)
+	t.Chdir(external)
+	marker := filepath.Join(external, "ran")
+	makeBundle := func(home string) string {
+		t.Helper()
+		path := filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources", "codex")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 2\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	homeBundle := makeBundle(source)
+	if runtime.GOOS == "darwin" && !slices.Contains(codexFallbackPaths(), homeBundle) {
+		t.Fatal("fixture does not match home bundle discovery")
+	}
+	workspaceBundle := makeBundle(workspace)
+	alias := filepath.Join(external, "alias")
+	if err := os.Symlink(workspaceBundle, alias); err != nil {
+		t.Fatal(err)
+	}
+	// A branch-controlled intermediate link can point at a trusted binary.
+	inside, outside := filepath.Join(source, "link"), filepath.Join(external, "link")
+	if err := os.Symlink(trusted, inside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, outside); err != nil {
+		t.Fatal(err)
+	}
+	roots := reviewerRoots{source, workspace}
+	paths, err := codexCandidates(roots, "codex", []string{homeBundle, workspaceBundle, alias, outside, makeBundle(".")})
+	if err != nil || !slices.Equal(paths, []string{trusted}) {
+		t.Fatalf("untrusted candidates: %v, %v", paths, err)
+	}
+	if got, err := selectCodex(t.Context(), paths, workspace, nil, "m", "", false); err != nil || got.Tool != trusted {
+		t.Fatalf("trusted PATH candidate failed: %+v, %v", got, err)
+	}
+	for _, path := range []string{homeBundle, workspaceBundle, alias, outside} {
+		cfg := config.Reviewer{Command: path, Model: "m"}
+		result := (Codex{Config: cfg}).Review(t.Context(), Request{RepoRoot: source, WorkDir: workspace})
+		if !strings.Contains(result.Error, "outside the reviewed checkout") {
+			t.Errorf("unsafe pin %q: %+v", path, result)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{source, workspace, ".", filepath.Dir(trusted)}, string(os.PathListSeparator)))
+	if !slices.Contains(reviewerEnvironment(roots, false, ""), "PATH="+filepath.Dir(trusted)) {
+		t.Fatal("provider PATH includes checkout or workspace directories")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("probed a checkout-provided bundle")
+	}
+}
+
+func TestCodexLoginRequiresAffirmativeSubscription(t *testing.T) {
+	for _, login := range []string{"Using API key (not ChatGPT)", "Not logged in using ChatGPT", "ChatGPT", "Logged in using ChatGPT\nUsing API key"} {
+		if codexUsesChatGPT([]byte(login), nil) {
+			t.Errorf("accepted ambiguous login %q", login)
+		}
+	}
+	if codexUsesChatGPT([]byte("Logged in using ChatGPT"), []byte("Using API key")) {
+		t.Fatal("accepted conflicting channels")
 	}
 }

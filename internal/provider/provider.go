@@ -125,9 +125,9 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
 	}
-	env := processx.ReviewerWorkspaceEnvironment(request.AllowAPIBilling, request.RuntimeDir)
+	env := reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, request.AllowAPIBilling, request.RuntimeDir)
 
-	status, err := checkCodex(parent, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
+	status, err := checkCodex(parent, request.RepoRoot, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.FailureKind = "provider_setup"
@@ -287,8 +287,8 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 		Agent: "codex", Status: "incomplete", Tool: cfg.Command,
 		Model: cfg.Model, ModelSource: "configured", Effort: cfg.Effort,
 	}
-	env := processx.ReviewerEnvironment(request.AllowAPIBilling)
-	status, err := checkCodex(parent, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
+	env := reviewerEnvironment(reviewerRoots{request.RepoRoot}, request.AllowAPIBilling, "")
+	status, err := checkCodex(parent, request.RepoRoot, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.FailureKind = "provider_setup"
@@ -1127,8 +1127,20 @@ func preparePrivateFile(path string) error {
 }
 
 func codexUsesChatGPT(stdout, stderr []byte) bool {
-	authText := strings.ToLower(string(stdout) + "\n" + string(stderr))
-	return strings.Contains(authText, "chatgpt")
+	// A negation or an API login can also mention ChatGPT. Require a
+	// positive status with no contradictory or ambiguous output.
+	confirmed := false
+	for _, line := range strings.Split(string(stdout)+"\n"+string(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.EqualFold(line, "Logged in using ChatGPT") {
+			return false
+		}
+		confirmed = true
+	}
+	return confirmed
 }
 
 func schemaForClaude(schema []byte) ([]byte, error) {

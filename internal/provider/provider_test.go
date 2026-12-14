@@ -705,7 +705,7 @@ func TestCodexCandidatesWithoutPATH(t *testing.T) {
 	}
 	t.Setenv("PATH", t.TempDir())
 
-	got, err := codexCandidates("codex", []string{executable})
+	got, err := codexCandidates(nil, "codex", []string{executable})
 	if err != nil {
 		t.Fatal(err)
 	}

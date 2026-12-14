@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -30,7 +29,7 @@ func codexFallbackPaths() []string {
 		return nil
 	}
 	dirs := []string{"/Applications"}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		dirs = append(dirs, filepath.Join(home, "Applications"))
 	}
 	var paths []string
@@ -47,15 +46,18 @@ func codexFallbackPaths() []string {
 
 // A custom command or an explicit path pins the executable. Only the default
 // command opts in to discovery, and only the first PATH entry is trusted.
-func codexCandidates(command string, bundles []string) ([]string, error) {
-	path, err := exec.LookPath(command)
+func codexCandidates(roots reviewerRoots, command string, bundles []string) ([]string, error) {
+	path, err := absoluteCommand(roots, command)
 	var paths []string
 	if err == nil {
 		paths = append(paths, path)
 	}
 	if command == "codex" {
 		for _, bundle := range bundles {
-			if candidate, lookupErr := exec.LookPath(bundle); lookupErr == nil && !slices.Contains(paths, candidate) {
+			if !filepath.IsAbs(bundle) {
+				continue
+			}
+			if candidate, lookupErr := absoluteCommand(roots, bundle); lookupErr == nil && !slices.Contains(paths, candidate) {
 				paths = append(paths, candidate)
 			}
 		}
@@ -205,10 +207,10 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 
 // Login output can contain credentials or account identifiers. Retain only
 // known actionable phrases in diagnostics, never arbitrary stderr.
-var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not authenticated|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
+var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not signed in|not authenticated|logged out|signed out|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
 
-func checkCodex(ctx context.Context, command, dir string, env []string, model, effort string, allowAPIBilling bool) (cliStatus, error) {
-	paths, err := codexCandidates(command, codexFallbackPaths())
+func checkCodex(ctx context.Context, repoRoot, command, dir string, env []string, model, effort string, allowAPIBilling bool) (cliStatus, error) {
+	paths, err := codexCandidates(reviewerRoots{repoRoot, dir}, command, codexFallbackPaths())
 	if err != nil {
 		return cliStatus{Tool: command, ModelSupport: "unknown"}, err
 	}
@@ -248,10 +250,15 @@ func codexLogin(ctx context.Context, status cliStatus, dir string, env []string,
 		if message := codexLoginDiagnostic.Find(stderr); len(message) != 0 {
 			return status, fmt.Errorf("Codex authentication check failed: %s (%w)", message, result.Err)
 		}
-		return status, fmt.Errorf("Codex authentication check failed: %w", result.Err)
+		return status, fmt.Errorf("Codex authentication check failed: %w. Check your login with codex login status", result.Err)
 	case codexUsesChatGPT(stdout, stderr):
 		status.Auth = "chatgpt"
 	case allowAPIBilling:
+		// Some wrappers return success even when their status reports a
+		// failed login. Opting in to API billing still requires credentials.
+		if codexLoginDiagnostic.Match(stdout) || codexLoginDiagnostic.Match(stderr) {
+			return status, errors.New("Codex authentication check failed. Check your login with codex login status")
+		}
 		status.Auth = "api-or-other"
 	default:
 		return status, errors.New("Codex is not authenticated with ChatGPT; refusing possible API billing")

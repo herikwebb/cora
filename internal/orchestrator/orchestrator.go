@@ -1218,7 +1218,7 @@ func runReviewerAdapters(queueParent context.Context, execution *executionBudget
 				return
 			}
 			result := adapter.Review(reviewerCtx, provider.Request{
-				RepoRoot:        workspace.Root,
+				RepoRoot:        repo.Root,
 				WorkDir:         workspace.Root,
 				RuntimeDir:      runtimeDir,
 				RecoveryDir:     recoveryDir,
