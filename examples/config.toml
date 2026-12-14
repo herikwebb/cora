@@ -15,6 +15,9 @@ allow_review_web = false
 # Host checks can read the local filesystem and use the network. Leave this
 # false unless every reviewed change is trusted and the risk is understood.
 allow_unsafe_host_checks = false
+# The built-in python profile can use a trusted venv directory or interpreter.
+# Relative paths start at the repository root. Host authorization still applies.
+# python_interpreter = ".venv"
 # Keep 2 for the default Codex + Claude consensus. To require all three, set
 # this to 3 and enable [reviewers.gemini] below. Every enabled reviewer must
 # complete, regardless of this approval threshold.

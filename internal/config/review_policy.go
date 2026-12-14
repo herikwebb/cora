@@ -97,6 +97,7 @@ func ApplyReviewPolicy(cfg Config, policy model.AutoFixReviewPolicy) (Config, er
 		})
 	}
 	cfg.ValidationProfiles = nil
+	cfg.PythonInterpreter = ""
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}

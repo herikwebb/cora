@@ -32,6 +32,7 @@ type planOptions struct {
 	Adjudicate         bool
 	Strict             bool
 	Profiles           []string
+	Python             string
 	ValidationEvidence []string
 	WebEvidence        []string
 }
@@ -196,6 +197,7 @@ func newPlanCommand(opts *options) *cobra.Command {
 	command.Flags().BoolVar(&input.Adjudicate, "adjudicate", false, "enable conditional disagreement adjudication")
 	command.Flags().BoolVar(&input.Strict, "strict", false, "treat minor findings as blocking and require validation checks")
 	command.Flags().StringSliceVar(&input.Profiles, "profile", nil, "validation profile to plan (repeatable; auto detects a built-in profile)")
+	addPythonFlag(command, &input.Python)
 	command.Flags().StringArrayVar(&input.ValidationEvidence, "validation-evidence", nil, "inspect external validation evidence bound to this exact diff (repeatable)")
 	command.Flags().StringArrayVar(&input.WebEvidence, "web-evidence", nil, "validate an HTTPS evidence URL without fetching it (repeatable)")
 	return command
@@ -244,15 +246,7 @@ func buildReviewPlan(ctx context.Context, repo gitx.Repo, personal config.Config
 	if err := applyPlanOverrides(&cfg, input); err != nil {
 		return reviewPlan{}, err
 	}
-	profiles := append([]string(nil), input.Profiles...)
-	if len(profiles) == 0 && len(cfg.Checks) == 0 && cfg.AllowUnsafeChecks {
-		profiles = []string{"auto"}
-	}
-	profiles, err = expandAutoProfiles(ctx, repo, target, profiles)
-	if err != nil {
-		return reviewPlan{}, err
-	}
-	cfg, err = config.ApplyProfiles(cfg, profiles)
+	cfg, profiles, err := applyValidationProfiles(ctx, repo, target, cfg, input.Profiles, input.Python)
 	if err != nil {
 		return reviewPlan{}, err
 	}

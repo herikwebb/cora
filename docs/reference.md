@@ -382,6 +382,38 @@ tests do not substitute for deterministic validation. Strict mode is incomplete
 when no validation profile, configured check, or passing imported evidence is
 available.
 
+### Run pytest in a project environment
+
+Use `--python` with a trusted virtual environment or interpreter that already
+has pytest and your project's test dependencies installed. For example, with
+a Git-ignored `.venv` at the repository root, first check the environment, then
+preview the command and authorize the host check for a trusted change.
+
+```bash
+.venv/bin/python -m pytest --version
+cora plan --base origin/main --python .venv --allow-unsafe-checks
+cora review --base origin/main --python .venv --allow-unsafe-checks
+```
+
+Paths are absolute or relative to the repository root, including with `-C`.
+For a directory CORA uses `bin/python` on Unix or `Scripts/python.exe` on
+Windows. You can also point directly to an executable outside the checkout.
+The plan checks that the interpreter is executable and displays the full
+command without running it. Review runs `<interpreter> -m pytest` from the
+disposable clone. The host environment can be modified by the tests. CORA
+doesn't activate it in reviewer sessions, install packages, or copy the
+environment into the clone.
+
+The flag selects the built-in `python` profile and keeps configured checks
+and any other profiles you explicitly select. For a mixed project, add
+`--profile auto` to include checks for other detected languages.
+
+To reuse the setting whenever this profile is selected or detected, set
+`python_interpreter = ".venv"` at the top level of the trusted configuration.
+The flag overrides this setting. A custom `python` profile or `python-test`
+check must specify its own command instead. Without either setting the
+built-in profile continues to run `python3 -m pytest`.
+
 ## External validation evidence
 
 An external CI or test operator can supply a passing attestation using
