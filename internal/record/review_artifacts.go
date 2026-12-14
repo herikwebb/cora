@@ -31,10 +31,23 @@ func ValidateCanonicalPatch(run Run, target model.Target) error {
 // ValidateReviewArtifacts re-establishes the integrity of every immutable
 // input recorded for a review before its results are replayed or trusted.
 func (s Store) ValidateReviewArtifacts(run Run, manifest model.Manifest) error {
-	return s.validateReviewArtifacts(run, manifest, make(map[string]bool))
+	return s.validateReviewArtifacts(run, manifest, make(map[string]bool), &model.Decision{})
 }
 
-func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visiting map[string]bool) error {
+// LoadVerifiedDecision returns the decision decoded from the same bounded
+// bytes checked against the manifest, without reopening the saved file.
+func (s Store) LoadVerifiedDecision(run Run, manifest model.Manifest) (model.Decision, error) {
+	if manifest.DecisionHash == "" {
+		return model.Decision{}, errors.New("recorded decision has no hash")
+	}
+	var decision model.Decision
+	if err := s.validateReviewArtifacts(run, manifest, make(map[string]bool), &decision); err != nil {
+		return model.Decision{}, err
+	}
+	return decision, nil
+}
+
+func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visiting map[string]bool, decision *model.Decision) error {
 	if run.ID == "" || run.Path == "" || manifest.RunID != run.ID {
 		return errors.New("review manifest does not identify its run")
 	}
@@ -84,19 +97,13 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	if manifest.FollowUp != nil && !manifest.FinishedAt.IsZero() && manifest.DecisionHash == "" {
 		return errors.New("finished follow-up record is missing its decision hash")
 	}
-	if manifest.DecisionHash != "" {
-		artifacts = append(artifacts, struct {
-			name string
-			hash string
-		}{name: "decision.json", hash: manifest.DecisionHash})
-	}
 	for _, artifact := range artifacts {
 		if err := validateReviewArtifactHash(filepath.Join(run.Path, artifact.name), artifact.hash); err != nil {
 			return fmt.Errorf("validate recorded %s: %w", artifact.name, err)
 		}
 	}
 	if manifest.DecisionHash != "" {
-		if err := validateDecisionBinding(run, manifest); err != nil {
+		if err := validateDecisionBinding(run, manifest, decision); err != nil {
 			return err
 		}
 	} else if !manifest.FinishedAt.IsZero() {
@@ -159,7 +166,7 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 			!sameExactTarget(parentManifest.Target, manifest.Target) {
 			return errors.New("web evidence source run belongs to a different repository or target")
 		}
-		if err := s.validateReviewArtifacts(parent, parentManifest, visiting); err != nil {
+		if err := s.validateReviewArtifacts(parent, parentManifest, visiting, &model.Decision{}); err != nil {
 			return fmt.Errorf("validate web evidence source run: %w", err)
 		}
 		if parentManifest.WebEvidence == nil || parentManifest.WebEvidence.SnapshotSHA256 != snapshot.SnapshotSHA256 {
@@ -169,13 +176,16 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	return nil
 }
 
-func validateDecisionBinding(run Run, manifest model.Manifest) error {
+func validateDecisionBinding(run Run, manifest model.Manifest, decision *model.Decision) error {
 	contents, err := readReviewArtifact(filepath.Join(run.Path, "decision.json"), maxRecordedDecisionBytes)
 	if err != nil {
-		return fmt.Errorf("read recorded decision: %w", err)
+		return fmt.Errorf("read recorded decision.json: %w", err)
 	}
-	var decision model.Decision
-	if err := json.Unmarshal(contents, &decision); err != nil {
+	digest := sha256.Sum256(contents)
+	if hex.EncodeToString(digest[:]) != manifest.DecisionHash {
+		return errors.New("validate recorded decision.json: artifact does not match its recorded hash")
+	}
+	if err := json.Unmarshal(contents, decision); err != nil {
 		return fmt.Errorf("parse recorded decision: %w", err)
 	}
 	if decision.SchemaVersion != manifest.SchemaVersion || decision.RunID != manifest.RunID ||

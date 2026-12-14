@@ -26,12 +26,9 @@ func loadFollowUp(store record.Store, id, identity string, choices []string) (*m
 	if manifest.FinishedAt.IsZero() || manifest.DecisionHash == "" {
 		return nil, fmt.Errorf("run %s has no finished, verifiable decision", run.ID)
 	}
-	if err := store.ValidateReviewArtifacts(run, manifest); err != nil {
-		return nil, fmt.Errorf("validate prior run %s: %w", run.ID, err)
-	}
-	decision, err := record.LoadDecision(run)
+	decision, err := store.LoadVerifiedDecision(run, manifest)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate prior run %s: %w", run.ID, err)
 	}
 	return followUpContext(decision, choices)
 }

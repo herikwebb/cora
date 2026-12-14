@@ -77,6 +77,18 @@ func TestValidateReviewArtifactsRejectsTamperedCoreArtifacts(t *testing.T) {
 		})
 	}
 
+	verified, err := store.LoadVerifiedDecision(run, manifest)
+	if err != nil || verified.RunID != run.ID {
+		t.Fatalf("verified decision: %+v, %v", verified, err)
+	}
+	replacement := decision
+	replacement.Findings = []model.ConsolidatedFinding{{ID: "different-finding"}}
+	if err := WriteJSON(filepath.Join(run.Path, "decision.json"), replacement); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := store.LoadVerifiedDecision(run, manifest); err == nil || !strings.Contains(err.Error(), "recorded hash") || changed.RunID != "" || len(verified.Findings) != 0 {
+		t.Fatalf("accepted replacement decision: %+v, %v", changed, err)
+	}
 	decision.HeadSHA = "different-head"
 	tamperedHash, err := WriteHashedJSON(filepath.Join(run.Path, "decision.json"), decision)
 	if err != nil {
