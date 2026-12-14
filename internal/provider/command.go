@@ -83,56 +83,78 @@ func absoluteCommand(roots reviewerRoots, command string) (string, error) {
 // Check the actual script interpreter, including env's PATH lookup. A retained
 // directory may contain a single interpreter symlink into the checkout.
 func (roots reviewerRoots) checkExecutable(path, searchPath string) error {
-	for depth := 0; depth < 8; depth++ {
-		if err := roots.check(path); err != nil {
-			return err
-		}
-		if runtime.GOOS == "windows" {
-			return nil
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("expected a regular executable at %q", path)
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		header, err := io.ReadAll(io.LimitReader(file, 4096))
-		_ = file.Close()
-		if err != nil || !bytes.HasPrefix(header, []byte("#!")) {
-			return err
-		}
-		line, _, complete := bytes.Cut(header[2:], []byte("\n"))
-		args := strings.Fields(string(line))
-		if len(args) == 0 || !filepath.IsAbs(args[0]) || (!complete && len(header) == 4096) {
-			return fmt.Errorf("cannot verify interpreter of %q", path)
-		}
-		path = args[0]
-		if err := roots.check(path); err != nil {
-			return err
-		}
-		if !isEnvCommand(path) {
-			continue
-		}
+	return roots.checkInterpreter(path, searchPath, 0, make(map[string]bool))
+}
+
+func (roots reviewerRoots) checkInterpreter(path, searchPath string, depth int, seen map[string]bool) error {
+	if depth >= 8 {
+		return fmt.Errorf("too many nested script interpreters")
+	}
+	if seen[path] {
+		return nil
+	}
+	seen[path] = true
+	if err := roots.check(path); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if _, err := exec.LookPath(path); err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a regular executable at %q", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	header, err := io.ReadAll(io.LimitReader(file, 4096))
+	_ = file.Close()
+	if err != nil || !bytes.HasPrefix(header, []byte("#!")) {
+		return err
+	}
+	line, _, complete := bytes.Cut(header[2:], []byte("\n"))
+	args := strings.Fields(string(line))
+	if len(args) == 0 || !filepath.IsAbs(args[0]) || (!complete && len(header) == 4096) {
+		return fmt.Errorf("cannot verify interpreter of %q", path)
+	}
+	path = args[0]
+	if err := roots.check(path); err != nil {
+		return err
+	}
+	if !isEnvCommand(path) {
+		return roots.checkInterpreter(path, searchPath, depth+1, seen)
+	}
+	args = args[1:]
+	if len(args) > 0 && (args[0] == "-S" || args[0] == "--split-string") {
 		args = args[1:]
-		if len(args) > 0 && (args[0] == "-S" || args[0] == "--split-string") {
-			args = args[1:]
-		} else if len(args) != 1 {
-			return fmt.Errorf("cannot verify interpreter arguments to %q", path)
+	} else if len(args) != 1 {
+		return fmt.Errorf("cannot verify interpreter arguments to %q", path)
+	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], "=$\\'\"") {
+		return fmt.Errorf("cannot verify interpreter selected by %q", path)
+	}
+	// env can continue searching PATH if a candidate fails to start.
+	// Every potential fallback must satisfy the same checkout rule.
+	paths := interpreterPaths(args[0], searchPath)
+	if len(paths) == 0 {
+		return fmt.Errorf("cannot locate interpreter %q", args[0])
+	}
+	for _, candidate := range paths {
+		if isEnvCommand(candidate) {
+			return fmt.Errorf("cannot verify nested env commands")
 		}
-		if len(args) == 0 || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], "=$\\'\"") {
-			return fmt.Errorf("cannot verify interpreter selected by %q", path)
-		}
-		path, err = interpreterPath(args[0], searchPath)
-		if err != nil {
+		if err := roots.checkInterpreter(candidate, searchPath, depth+1, seen); err != nil {
 			return err
 		}
 	}
-	return fmt.Errorf("too many nested script interpreters")
+	return nil
 }
 
 func isEnvCommand(path string) bool {
@@ -147,21 +169,22 @@ func isEnvCommand(path string) bool {
 	return err == nil && os.SameFile(info, env)
 }
 
-func interpreterPath(name, searchPath string) (string, error) {
+func interpreterPaths(name, searchPath string) []string {
 	if filepath.IsAbs(name) {
-		return name, nil
+		return []string{name}
 	}
+	var paths []string
 	if !strings.ContainsRune(name, filepath.Separator) {
 		for _, dir := range filepath.SplitList(searchPath) {
 			if !filepath.IsAbs(dir) {
-				return "", fmt.Errorf("cannot verify interpreter %q on a relative PATH", name)
+				return nil
 			}
 			if candidate, err := exec.LookPath(dir + string(filepath.Separator) + name); err == nil {
-				return candidate, nil
+				paths = append(paths, candidate)
 			}
 		}
 	}
-	return "", fmt.Errorf("cannot locate interpreter %q", name)
+	return paths
 }
 
 // Inspect every symlink, including links whose final target is external.
