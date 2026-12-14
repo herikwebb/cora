@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -729,7 +731,20 @@ Inspection evidence:
 // an omitted path would otherwise let finalization strengthen an incomplete or
 // request-changes result into an approval.
 func validateClaudeFinalization(candidate, finalized model.ReviewReport) error {
-	if !reflect.DeepEqual(candidate, finalized) {
+	// Finding.MarshalJSON supplies "uncertain" for missing checkpoint labels.
+	// Compare those same defaults without changing the original evidence.
+	normalized := func(report model.ReviewReport) model.ReviewReport {
+		if len(report.Reassessments) == 0 {
+			report.Reassessments = nil
+		}
+		report.Findings = slices.Clone(report.Findings)
+		for i := range report.Findings {
+			f := &report.Findings[i]
+			f.ChangeRelation = cmp.Or(f.ChangeRelation, model.ChangeUncertain)
+		}
+		return report
+	}
+	if !reflect.DeepEqual(normalized(candidate), normalized(finalized)) {
 		return errors.New("finalizer changed the preserved inspection report")
 	}
 	return nil

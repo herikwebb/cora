@@ -395,6 +395,30 @@ func TestClaudeFinalizationMustPreserveCompleteRequestChangesEvidence(t *testing
 	}
 }
 
+func TestClaudeFinalizationAcceptsLegacyCheckpointEcho(t *testing.T) {
+	candidate := model.ReviewReport{Findings: []model.Finding{{ID: "legacy"}}}
+	prompt, err := claudeFinalizationPrompt(candidate, "turn limit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, contents, _ := strings.Cut(prompt, "Inspection evidence:\n")
+	var finalized model.ReviewReport
+	if err := json.Unmarshal([]byte(contents), &finalized); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateClaudeFinalization(candidate, finalized); err != nil || candidate.Findings[0].ChangeRelation != "" {
+		t.Fatalf("checkpoint echo changed or rejected: %+v, %v", candidate, err)
+	}
+	finalized.Reassessments = []model.Reassessment{}
+	if err := validateClaudeFinalization(candidate, finalized); err != nil {
+		t.Fatalf("empty reassessment list rejected: %v", err)
+	}
+	finalized.Findings[0].ChangeRelation = model.ChangeRegression
+	if err := validateClaudeFinalization(candidate, finalized); err == nil {
+		t.Fatal("accepted a changed attribution")
+	}
+}
+
 func TestCombineReviewerTelemetryIncludesBothEnforcedPhases(t *testing.T) {
 	combined := combineReviewerTelemetry(
 		reviewerTelemetry{Model: "opus", ModelSource: "provider", Usage: model.Usage{
