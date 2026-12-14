@@ -25,6 +25,12 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	}
 	links, matched := matchFollowUp(prior.Findings, current, reviewers)
 	report.ComparisonIDs = comparisonIDs(prior, current, links)
+	for id, count := range matched {
+		if count > 1 {
+			// Combined issues retain their separate prior comparison IDs.
+			delete(report.ComparisonIDs, id)
+		}
+	}
 	for _, old := range prior.Findings {
 		assessments, allResolved := FollowUpAssessments(old.ID, reviewers)
 		entry := model.FindingComparison{Previous: old, Assessments: assessments}
@@ -38,6 +44,9 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 					updated := &report.AcceptedDesigns[i]
 					updated.LinkedIDs = slices.Clone(updated.LinkedIDs)
 					for _, currentID := range ids {
+						if matched[currentID] > 1 {
+							continue
+						}
 						id := report.ComparisonID(currentID)
 						if !updated.AppliesTo(id) {
 							updated.LinkedIDs = append(updated.LinkedIDs, id)
@@ -54,7 +63,7 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		}
 	}
 	for _, finding := range current {
-		if !matched[finding.ID] {
+		if matched[finding.ID] == 0 {
 			report.New = append(report.New, finding)
 		}
 	}
@@ -196,9 +205,9 @@ func currentSourceIDs(current []model.ConsolidatedFinding, reviewers []model.Rev
 
 // Link every explicit reference before trying to infer line moves. Different
 // reviewers may trace a single old issue to separate locations in this run.
-func matchFollowUp(previous, current []model.ConsolidatedFinding, reviewers []model.ReviewerResult) (map[string][]string, map[string]bool) {
+func matchFollowUp(previous, current []model.ConsolidatedFinding, reviewers []model.ReviewerResult) (map[string][]string, map[string]int) {
 	links := make(map[string][]string)
-	matched := make(map[string]bool)
+	matched := make(map[string]int)
 	fresh := currentSourceIDs(current, reviewers)
 	for _, f := range current {
 		sources := f.SourceIDs
@@ -208,20 +217,20 @@ func matchFollowUp(previous, current []model.ConsolidatedFinding, reviewers []mo
 		for _, old := range previous {
 			if slices.Contains(sources, old.ID) {
 				links[old.ID] = append(links[old.ID], f.ID)
-				matched[f.ID] = true
+				matched[f.ID]++
 			}
 		}
 	}
 	// Reserve both ends of every explicit link. A new issue can inherit
 	// the old location-derived ID even when the old issue moved elsewhere.
 	for _, f := range current {
-		if matched[f.ID] {
+		if matched[f.ID] > 0 {
 			continue
 		}
 		for _, old := range previous {
 			if len(links[old.ID]) == 0 && (f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID)) {
 				links[old.ID] = append(links[old.ID], f.ID)
-				matched[f.ID] = true
+				matched[f.ID]++
 			}
 		}
 	}
@@ -234,7 +243,7 @@ func matchFollowUp(previous, current []model.ConsolidatedFinding, reviewers []mo
 		}
 	}
 	for _, f := range current {
-		if !matched[f.ID] {
+		if matched[f.ID] == 0 {
 			k := key{f.File, normalizedText(f.Claim)}
 			right[k] = append(right[k], f.ID)
 		}
@@ -242,7 +251,7 @@ func matchFollowUp(previous, current []model.ConsolidatedFinding, reviewers []mo
 	for k, ids := range left {
 		if k.claim != "" && len(ids) == 1 && len(right[k]) == 1 {
 			links[ids[0]] = right[k]
-			matched[right[k][0]] = true
+			matched[right[k][0]]++
 		}
 	}
 	return links, matched

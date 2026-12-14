@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herikwebb/cora/internal/model"
 	"github.com/herikwebb/cora/internal/record"
@@ -229,6 +230,43 @@ cat > "$2" <<'REPORT'
 	writeCLIFile(t, filepath.Join(original.RecordPath, "target.diff"), "corrupt")
 	if _, err := loadFollowUp(store, first.RunID, first.RepositoryIdentity, nil); err == nil || !strings.Contains(err.Error(), "target.diff") {
 		t.Fatalf("tampered patch error = %v", err)
+	}
+}
+
+func TestFollowUpDoesNotShareDesignAcceptanceAcrossCombinedFindings(t *testing.T) {
+	read := model.Finding{ID: "read", File: "app.go", Line: 10, Severity: "minor", Claim: "Missing read timeout"}
+	write := model.Finding{ID: "write", File: "app.go", Line: 100, Severity: "minor", Claim: "Missing write timeout"}
+	review := func(findings ...model.Finding) []model.ReviewerResult {
+		return []model.ReviewerResult{{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{Verdict: "approve", ContextComplete: true, Findings: findings}}}
+	}
+	first := verdict.Evaluate("first", model.Target{}, review(read, write), nil, nil, 1, time.Now())
+	if len(first.Findings) != 2 {
+		t.Fatalf("initial findings = %+v", first.Findings)
+	}
+	read.ID, write.ID = first.Findings[0].ID, first.Findings[1].ID
+	previous, err := followUpContext(first, []string{read.ID + "=Keep the current read behavior"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.Line = 99
+	for _, reviewers := range [][]model.ReviewerResult{review(write, read), review(read, write)} {
+		second := verdict.Evaluate("second", model.Target{}, reviewers, nil, nil, 1, time.Now())
+		if len(second.Findings) != 1 {
+			t.Fatalf("expected combined finding: %+v", second.Findings)
+		}
+		second.FollowUp = verdict.CompareFollowUp(previous, second.Findings, reviewers)
+		next, err := followUpContext(second, nil)
+		if err != nil || len(next.Findings) != 2 || next.AcceptedDesigns[0].AppliesTo(write.ID) {
+			t.Fatalf("design choice spread after consolidation: %+v, %v", next, err)
+		}
+		third := review()
+		third[0].Report.Reassessments = []model.Reassessment{{FindingID: write.ID, Status: "uncertain", Evidence: "Write timeout remains unclear"}}
+		report := verdict.CompareFollowUp(next, nil, third)
+		if !slices.ContainsFunc(report.Unverified, func(item model.FindingComparison) bool {
+			return item.Previous.ID == write.ID && item.Assessments["codex"].Status == "uncertain"
+		}) {
+			t.Fatalf("write concern disappeared on third review: %+v", report)
+		}
 	}
 }
 

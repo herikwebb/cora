@@ -39,9 +39,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 	}
 	if prior := decision.FollowUp; prior != nil {
 		history.AcceptedDesigns = slices.Clone(prior.AcceptedDesigns)
-		for i, finding := range history.Findings {
-			history.Findings[i].ID = prior.ComparisonID(finding.ID)
-		}
+		history.Findings = continuedFindings(prior, history.Findings)
 		// A silent or interrupted pass cannot make an old concern disappear.
 		for _, entry := range prior.Unverified {
 			history.Findings = append(history.Findings, entry.Previous)
@@ -65,6 +63,34 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 		})
 	}
 	return history, nil
+}
+
+// A consensus row can combine independent earlier issues. Keep each
+// original claim and ID available for its own reassessment and design choice.
+func continuedFindings(prior *model.FollowUpReport, current []model.ConsolidatedFinding) []model.ConsolidatedFinding {
+	byCurrent := make(map[string][]model.ConsolidatedFinding)
+	for _, entry := range prior.Unresolved {
+		byCurrent[entry.CurrentID] = append(byCurrent[entry.CurrentID], entry.Previous)
+		for _, id := range entry.AdditionalCurrentIDs {
+			byCurrent[id] = append(byCurrent[id], entry.Previous)
+		}
+	}
+	seen := make(map[string]bool)
+	next := make([]model.ConsolidatedFinding, 0, len(current))
+	for _, finding := range current {
+		previous := byCurrent[finding.ID]
+		if len(previous) < 2 {
+			finding.ID = prior.ComparisonID(finding.ID)
+			previous = []model.ConsolidatedFinding{finding}
+		}
+		for _, issue := range previous {
+			if !seen[issue.ID] {
+				next = append(next, issue)
+				seen[issue.ID] = true
+			}
+		}
+	}
+	return next
 }
 
 func printFollowUp(w io.Writer, report *model.FollowUpReport) {
