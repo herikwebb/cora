@@ -77,6 +77,18 @@ func TestReviewerOptionsStayScopedToFreshReviews(t *testing.T) {
 	}
 }
 
+func writeApprovalFixture(t *testing.T, bin, reviewedPath string) {
+	t.Helper()
+	report, err := json.Marshal(model.ReviewReport{
+		SchemaVersion: model.SchemaVersion, Verdict: "approve", ContextComplete: true, Summary: "approved",
+		Findings: []model.Finding{}, ReviewedPaths: []string{reviewedPath}, OmittedPaths: []string{}, ResidualRisks: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLIFile(t, bin+".report", string(report))
+}
+
 func TestFreshReviewsUseSelectedReviewerOptions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell reviewer")
@@ -85,6 +97,7 @@ func TestFreshReviewsUseSelectedReviewerOptions(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("CORA_PROVIDER_QUEUE_DIR", t.TempDir())
 	bin := filepath.Join(t.TempDir(), "reviewer")
+	writeApprovalFixture(t, bin, "app.txt")
 	if err := os.WriteFile(bin, []byte(`#!/bin/sh
 case "$1" in
   --version) echo 'codex-cli test'; exit 0 ;;
@@ -96,7 +109,7 @@ cat >/dev/null
 echo '{"type":"turn.completed","usage":{"input_tokens":20,"cached_input_tokens":0,"output_tokens":10}}'
 printf '%s\n' "$@" > "$0.args"
 while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}' > "$2"
+cat "$0.report" > "$2"
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}

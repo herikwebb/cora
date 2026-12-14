@@ -1171,6 +1171,15 @@ func approvedBaselineCompatible(ctx context.Context, repo gitx.Repo, baseline re
 }
 
 func sameReviewPolicy(left, right model.AutoFixReviewPolicy) bool {
+	// Presets can include overrides for providers that will not run. Only
+	// enabled reviewers' model and effort affect the approval baseline.
+	for _, policy := range []*model.AutoFixReviewPolicy{&left, &right} {
+		for _, reviewer := range []*model.AutoFixReviewerPolicy{&policy.Codex, &policy.Claude} {
+			if !reviewer.Enabled {
+				reviewer.Model, reviewer.Effort = "", ""
+			}
+		}
+	}
 	// Older records predate optional Gemini support. Disabled reviewer settings
 	// do not change the approval policy or invalidate those approved baselines.
 	if !left.Gemini.Enabled && !right.Gemini.Enabled {
