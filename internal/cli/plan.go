@@ -309,7 +309,7 @@ func buildReviewPlan(ctx context.Context, repo gitx.Repo, personal config.Config
 	plan.Capacity = plannedCapacity(cfg, plan.Reviewers)
 	plan.BlockingIssues, plan.Warnings = planPreflight(cfg, target, securityTriggered, len(importedEvidence), len(webEvidenceURLs))
 	if input.Preflight {
-		report, err := runProviderChecks(ctx, cfg, plan.Reviewers)
+		report, err := runProviderChecks(ctx, repo.Root, cfg, plan.Reviewers)
 		if err != nil {
 			return reviewPlan{}, err
 		}
