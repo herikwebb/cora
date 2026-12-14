@@ -522,3 +522,36 @@ func TestCodexDeadlineIdentifiesInterruptedExecutable(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexDiscoveryExcludesWrappersWithUnsafeInterpreterFallbacks(t *testing.T) {
+	bundle := fakeCodexCatalog(t, "0.177.4", "invalid")
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "node"), []byte("#!/bin/sh\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "node"), filepath.Join(second, "node")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/env", filepath.Join(first, "env")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{first, second}, string(os.PathListSeparator)))
+	blocked := filepath.Join(first, "blocked")
+	if err := os.WriteFile(blocked, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ command, interpreter string }{
+		{"node", blocked}, {"node", "/bin/sh"}, {"-S env node", "/bin/sh"},
+	} {
+		if err := os.WriteFile(filepath.Join(first, "node"), []byte("#!"+tc.interpreter+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(first, "codex"), []byte("#!/usr/bin/env "+tc.command+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := codexCandidates(reviewerRoots{root}, "codex", []string{bundle})
+		if err != nil || !slices.Equal(paths, []string{bundle}) {
+			t.Fatalf("unsafe wrapper %v reached the probe list: %v, %v", tc, paths, err)
+		}
+	}
+}
