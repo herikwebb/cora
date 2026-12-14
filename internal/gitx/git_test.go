@@ -123,7 +123,7 @@ func TestUncommittedRejectsStagedEditsUndoneInWorkingTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeGitFile(t, app, "base\n")
-	if _, err := repo.ResolveTarget(ctx, opts); err == nil || !strings.Contains(err.Error(), "matches HEAD") {
+	if _, err := repo.ResolveTarget(ctx, opts); err == nil || !strings.Contains(err.Error(), "no net patch") {
 		t.Fatalf("expected empty net patch to be rejected, got %v", err)
 	}
 	if valid, err := repo.VerifyTarget(ctx, target); err != nil || valid {

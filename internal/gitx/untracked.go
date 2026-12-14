@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	processx "github.com/herikwebb/cora/internal/process"
 )
@@ -32,12 +33,10 @@ func (r Repo) untrackedDiff(ctx context.Context, names []string) (_ []byte, retu
 		return nil, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, processx.RemoveAllWritable(dir)) }()
-	// Do not inherit GIT_DIR, GIT_INDEX_FILE, object storage or user filters.
-	env, err := processx.MinimalEnvironment(filepath.Join(dir, "environment"), nil)
+	env, err := isolatedGitEnvironment(dir)
 	if err != nil {
 		return nil, err
 	}
-	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1")
 	run := func(input []byte, args ...string) ([]byte, error) {
 		out, stderr, result := gitCaptureEnv(ctx, dir, env, input, args...)
 		if result.Err != nil {
@@ -133,4 +132,107 @@ func applyWorkingTreePatch(ctx context.Context, root string, patch []byte) (retu
 		return err
 	}
 	return apply(raw)
+}
+
+// Do not inherit GIT_DIR, GIT_INDEX_FILE, object storage or user filters.
+func isolatedGitEnvironment(dir string) ([]string, error) {
+	env, err := processx.MinimalEnvironment(filepath.Join(dir, "environment"), nil)
+	if err != nil {
+		return nil, err
+	}
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1"), nil
+}
+
+// An index-only deletion and matching untracked addition can cancel. Keep the
+// real index intact for the staging fingerprint and exclude both halves of each
+// cancellation from the patch and the changed paths.
+func (r Repo) workingTreePaths(ctx context.Context, base string, env []string) (names, exclusions []string, err error) {
+	raw, err := gitBytesEnv(ctx, r.Root, env, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list untracked files: %w", err)
+	}
+	names = splitNUL(raw)
+	if len(names) == 0 {
+		return nil, nil, nil
+	}
+	deleted, err := gitBytesEnv(ctx, r.Root, env, "diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-renames", "--diff-filter=D", base, "--")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list staged deletions: %w", err)
+	}
+	removed := make(map[string]bool)
+	for _, name := range splitNUL(deleted) {
+		removed[name] = true
+	}
+	var replacements []string
+	for _, name := range names {
+		if removed[name] {
+			replacements = append(replacements, name)
+		}
+	}
+	if len(replacements) == 0 {
+		return names, nil, nil
+	}
+	unchanged, err := r.unchangedReplacements(ctx, base, replacements)
+	if err != nil {
+		return nil, nil, fmt.Errorf("compare untracked replacements: %w", err)
+	}
+	kept := names[:0]
+	for _, name := range names {
+		if unchanged[name] {
+			exclusions = append(exclusions, ":(exclude,literal)"+name)
+		} else {
+			kept = append(kept, name)
+		}
+	}
+	return kept, exclusions, nil
+}
+
+// A UTF-16LE working-tree file may be stored as UTF-8. Compare checkout
+// bytes by materializing just the overlapping paths with the base's
+// attributes and no user filters or hooks.
+func (r Repo) unchangedReplacements(ctx context.Context, base string, names []string) (_ map[string]bool, returnErr error) {
+	dir, err := os.MkdirTemp("", "cora-replacements-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { returnErr = errors.Join(returnErr, processx.RemoveAllWritable(dir)) }()
+	env, err := isolatedGitEnvironment(dir)
+	if err != nil {
+		return nil, err
+	}
+	tree := filepath.Join(dir, "base")
+	if _, err := gitBytesEnv(ctx, dir, env, "clone", "--local", "--shared", "--no-checkout", "--template=", "--", r.Root, tree); err != nil {
+		return nil, err
+	}
+	if _, err := gitBytesEnv(ctx, tree, env, "read-tree", base); err != nil {
+		return nil, err
+	}
+	input := []byte(strings.Join(names, "\x00") + "\x00")
+	_, stderr, result := gitCaptureEnv(ctx, tree, env, input, "checkout-index", "-z", "--stdin")
+	if result.Err != nil {
+		return nil, errors.New(firstGitError(string(stderr), result.Err))
+	}
+	source, err := os.OpenRoot(r.Root)
+	if err != nil {
+		return nil, err
+	}
+	defer source.Close()
+	original, err := os.OpenRoot(tree)
+	if err != nil {
+		return nil, err
+	}
+	defer original.Close()
+	unchanged := make(map[string]bool)
+	for _, name := range names {
+		mode, contents, err := readUntracked(source, filepath.FromSlash(name))
+		if err != nil {
+			return nil, err
+		}
+		oldMode, oldContents, err := readUntracked(original, filepath.FromSlash(name))
+		if err != nil {
+			return nil, err
+		}
+		unchanged[name] = mode == oldMode && bytes.Equal(contents, oldContents)
+	}
+	return unchanged, nil
 }

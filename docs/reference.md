@@ -313,6 +313,8 @@ the patch is identical. Working-tree reviews remain advisory.
 The checksum includes a separator before untracked additions. CORA uses it
 to preserve their literal bytes in reviewer and validation clones, including
 line endings and encodings. Tracked changes retain Git's checkout conversions.
+Removing a file from the index while leaving identical contents and mode on
+disk produces no reviewable change for that file.
 
 Create a JSON file for that exact target:
 
