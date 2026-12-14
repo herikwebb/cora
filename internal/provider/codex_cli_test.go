@@ -280,9 +280,11 @@ esac
 	ok := "echo 'Logged in using ChatGPT'"
 	old := cli("0.177.4", "ultra", ok)
 	bundle := cli("0.179.0", "ultra", "echo 'Not logged in' >&2; exit 1")
-	billed := cli("0.178.0", "ultra", "echo 'Logged in using an API key'; echo 'Using CLI from ChatGPT.app' >&2")
+	ambiguous := cli("0.178.2", "ultra", "echo 'Logged in using an API key'; echo 'Using CLI from ChatGPT.app' >&2")
+	loggedOut := cli("0.178.1", "ultra", "echo 'Login failed' >&2")
+	billed := cli("0.178.0", "ultra", "echo 'Logged in using an API key - sk-masked...user' >&2")
 	incompatible := cli("0.180.0", "high", ok)
-	selection, err := selectCodex(t.Context(), []string{old, bundle, billed, incompatible}, dir, nil, "m", "ultra", false)
+	selection, err := selectCodex(t.Context(), []string{old, bundle, ambiguous, loggedOut, billed, incompatible}, dir, nil, "m", "ultra", false)
 	if err != nil || selection.Tool != bundle {
 		t.Fatalf("selection = %+v, %v", selection, err)
 	}
@@ -294,7 +296,7 @@ esac
 	if got, err := checkCodex(t.Context(), "", bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
 		t.Fatalf("pinned CLI did not keep its own failure: %+v, %v", got, err)
 	}
-	for _, path := range []string{old, billed} {
+	for _, path := range []string{old, ambiguous, loggedOut, billed} {
 		if _, err := os.Stat(path + ".called"); !os.IsNotExist(err) {
 			t.Fatalf("unexpected fallback to %s", path)
 		}
@@ -408,5 +410,26 @@ esac
 	}
 	if _, err := os.Stat(slow + ".called"); err != nil {
 		t.Fatal("last catalog probe was never reached")
+	}
+}
+
+func TestCodexAPILoginRequiresPositiveStatus(t *testing.T) {
+	for _, test := range []struct {
+		stdout, stderr string
+		want           bool
+	}{
+		{"API key", "", true},
+		{"", "Logged in using an API key", true},
+		{"Using API key", "", true},
+		{"", "Login failed", false},
+		{"Unauthenticated", "", false},
+		{"", "", false},
+		{"Logged in: false", "", false},
+		{"Logged in using ChatGPT", "API key", false},
+		{"API key", "Login failed", false},
+	} {
+		if got := codexUsesAPIKey([]byte(test.stdout), []byte(test.stderr)); got != test.want {
+			t.Errorf("API login (%q, %q) = %t", test.stdout, test.stderr, got)
+		}
 	}
 }

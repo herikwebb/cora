@@ -53,7 +53,10 @@ Gemini is an optional third reviewer.
 | Claude | `opus` | `high` | 1 |
 | Gemini (optional) | `gemini-2.5-pro` | Not supported | 1 |
 
-Codex requires a ChatGPT login by default. Claude requires first-party
+By default Codex must report `Logged in using ChatGPT` on stdout or stderr.
+Ambiguous or conflicting login messages fail the billing check.
+API billing opt-in also accepts an affirmative API-key login.
+Claude requires first-party
 Claude.ai subscription authentication by default.
 
 For the default `codex` command, reviews and auto-fix compare the first executable
