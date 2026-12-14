@@ -219,7 +219,7 @@ func (r Repo) unchangedReplacements(ctx context.Context, base string, names []st
 		return nil, err
 	}
 	tree := filepath.Join(dir, "base")
-	if _, err := gitBytesEnv(ctx, dir, env, "clone", "--local", "--shared", "--no-checkout", "--template=", "--", r.Root, tree); err != nil {
+	if err := r.isolatedClone(ctx, dir, env, tree, "--local", "--shared"); err != nil {
 		return nil, err
 	}
 	if _, err := gitBytesEnv(ctx, tree, env, "read-tree", base); err != nil {
