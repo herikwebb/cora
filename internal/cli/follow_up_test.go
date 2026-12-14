@@ -126,6 +126,19 @@ cat > "$2" <<'REPORT'
 	if err := store.ValidateReviewArtifacts(retryRun, child); err == nil || !strings.Contains(err.Error(), "follow-up context") {
 		t.Fatalf("altered historical input error = %v", err)
 	}
+	child.FollowUp.RunID = "different-run"
+	if err := store.ValidateReviewArtifacts(retryRun, child); err == nil || !strings.Contains(err.Error(), "follow-up source") {
+		t.Fatalf("changed comparison source error = %v", err)
+	}
+	child.FollowUp = nil
+	if err := record.WriteJSON(filepath.Join(retryRun.Path, "manifest.json"), child); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newRootCommand()
+	cmd.SetArgs([]string{"-C", root, "retry", child.RunID, "--reviewer", "codex"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "follow-up source") {
+		t.Fatalf("removed comparison on retry error = %v", err)
+	}
 	if _, err := loadFollowUp(store, first.RunID, "another-repo", nil); err == nil {
 		t.Fatal("accepted an unrelated repository")
 	}
