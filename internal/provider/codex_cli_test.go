@@ -124,6 +124,9 @@ func TestCodexRejectsKnownEffortMismatchBeforeReviewOrFix(t *testing.T) {
 	if result.Status != "incomplete" || fix.Status != "incomplete" || !strings.Contains(result.Error, "ultra") || result.Error != fix.Error {
 		t.Fatalf("incorrect mismatch handling: %+v, %+v", result, fix)
 	}
+	if result.Usage != codexSetupUsage() || fix.Usage != codexSetupUsage() {
+		t.Fatalf("local mismatch usage = %+v, %+v", result.Usage, fix.Usage)
+	}
 	if _, err := os.Stat(path + ".unexpected"); !os.IsNotExist(err) {
 		t.Fatal("mismatch must stop before authentication or model calls")
 	}
@@ -214,6 +217,8 @@ esac
 			}
 		} else if result.Status != "incomplete" || fix.Status != "incomplete" || !strings.Contains(result.Error, tt.want) || strings.Contains(result.Error, "private-account") || result.Error != fix.Error {
 			t.Fatalf("unsafe or missing authentication error: %+v %+v", result, fix)
+		} else if !result.Usage.APIEquivalentCostKnown || !fix.Usage.APIEquivalentCostKnown {
+			t.Fatalf("login failure lost known zero cost: %+v %+v", result.Usage, fix.Usage)
 		}
 	}
 }

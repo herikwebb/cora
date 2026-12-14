@@ -782,6 +782,33 @@ func TestTargetedSecurityReviewFailsClosedWhenClaudeIsDisabled(t *testing.T) {
 	}
 }
 
+func TestCodexSetupFailureKeepsUsageCompleteAfterRetry(t *testing.T) {
+	cmd := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+case "$*" in
+  --version) echo "codex-cli 0.177.4" ;;
+  'debug models --bundled') echo '{"models":[{"slug":"m","supported_reasoning_levels":[{"effort":"low"}]}]}' ;;
+  *) exit 91 ;;
+esac
+`
+	if err := os.WriteFile(cmd, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Reviewer{Command: cmd, Model: "m", Effort: "high"}
+	blocked := (provider.Codex{Config: cfg}).Review(t.Context(), provider.Request{WorkDir: t.TempDir()})
+	if blocked.FailureKind != "provider_setup" || !strings.Contains(blocked.Error, "high") {
+		t.Fatalf("unexpected setup result: %+v", blocked)
+	}
+	known := model.Usage{Turns: 1, TurnsKnown: true, ThinkingTokens: 3, ThinkingTokensKnown: true, APIEquivalentCostUSD: 0.25, APIEquivalentCostKnown: true}
+	initial := summarizeNewUsage([]model.ReviewerResult{blocked, {Reviewer: "claude", Usage: known}})
+	retried := addUsage(initial, known)
+	for i, usage := range []model.Usage{initial, retried} {
+		if !usage.TurnsKnown || !usage.ThinkingTokensKnown || !usage.APIEquivalentCostKnown || usage.TurnsPartial || usage.ThinkingTokensPartial || usage.APIEquivalentCostPartial || usage.Turns != i+1 || usage.APIEquivalentCostUSD != float64(i+1)*0.25 {
+			t.Fatalf("usage after %d calls: %+v", i+1, usage)
+		}
+	}
+}
+
 func TestSummarizeNewUsagePreservesPartialProviderMetrics(t *testing.T) {
 	usage := summarizeNewUsage([]model.ReviewerResult{{
 		Reviewer: "claude", Usage: model.Usage{

@@ -25,6 +25,7 @@ type Spec struct {
 }
 
 type Result struct {
+	Started  bool // command.Start succeeded, even if the process was later killed
 	ExitCode int
 	Duration time.Duration
 	Err      error
@@ -78,9 +79,9 @@ func Run(ctx context.Context, spec Spec) Result {
 		terminateProcess(command)
 		err := <-done
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Result{ExitCode: exitCode(command, err), Duration: time.Since(started), Err: fmt.Errorf("timed out: %w", ctx.Err())}
+			return Result{Started: true, ExitCode: exitCode(command, err), Duration: time.Since(started), Err: fmt.Errorf("timed out: %w", ctx.Err())}
 		}
-		return Result{ExitCode: exitCode(command, err), Duration: time.Since(started), Err: ctx.Err()}
+		return Result{Started: true, ExitCode: exitCode(command, err), Duration: time.Since(started), Err: ctx.Err()}
 	}
 }
 
@@ -121,7 +122,7 @@ func CaptureInput(ctx context.Context, commandName, dir string, env []string, st
 	case <-ctx.Done():
 		terminateProcess(command)
 		err := <-done
-		return stdout.Bytes(), stderr.Bytes(), Result{ExitCode: exitCode(command, err), Duration: time.Since(started), Err: ctx.Err()}
+		return stdout.Bytes(), stderr.Bytes(), Result{Started: true, ExitCode: exitCode(command, err), Duration: time.Since(started), Err: ctx.Err()}
 	}
 }
 
@@ -252,7 +253,7 @@ func MinimalEnvironment(root string, allowlist []string) ([]string, error) {
 }
 
 func resultFromWait(command *exec.Cmd, started time.Time, err error) Result {
-	result := Result{ExitCode: exitCode(command, err), Duration: time.Since(started)}
+	result := Result{Started: true, ExitCode: exitCode(command, err), Duration: time.Since(started)}
 	if err != nil {
 		result.Err = err
 	}
