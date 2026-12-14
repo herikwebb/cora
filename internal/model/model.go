@@ -127,6 +127,7 @@ type ConsolidatedFinding struct {
 
 type CrossExamination struct {
 	FindingID         string        `json:"finding_id"`
+	ChangeRelation    string        `json:"change_relation,omitempty"`
 	Reviewer          string        `json:"reviewer"`
 	Status            string        `json:"status"`
 	Disposition       string        `json:"disposition,omitempty"`

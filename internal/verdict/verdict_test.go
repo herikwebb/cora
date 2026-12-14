@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -589,6 +590,19 @@ func blockingFinding(id string) model.Finding {
 
 func finalTarget() model.Target {
 	return model.Target{BaseSHA: "base", HeadSHA: "head", DiffHash: "diff", Finalizable: true}
+}
+
+func TestNewDecisionLabelsUnmatchedLegacyFindings(t *testing.T) {
+	carried := []model.ConsolidatedFinding{{ID: "prior", Severity: "minor"}}
+	decision := EvaluateWithCarriedFindings("run", finalTarget(), []model.ReviewerResult{completedReview("codex", "approve")},
+		nil, []string{"major"}, 1, nil, carried, time.Now())
+	contents, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(contents), `"change_relation":"uncertain"`) != 2 || carried[0].ChangeRelation != "" {
+		t.Fatalf("new decision or historical finding lost its expected attribution: %s, %+v", contents, carried)
+	}
 }
 
 func TestChangeRelationNeedsAgreementAndPreservesApprovalPolicy(t *testing.T) {

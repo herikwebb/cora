@@ -1610,6 +1610,39 @@ func TestNormalizeCrossExaminationsDemotesExactCandidate(t *testing.T) {
 	}
 }
 
+func TestCrossExaminerDisagreementReachesDecisionAndFollowUp(t *testing.T) {
+	for _, tc := range []struct{ disposition, severity string }{{"confirmed", "major"}, {"demoted", "minor"}} {
+		initial := model.Finding{
+			ID: "F1", Severity: "major", File: "app.go", Line: 42, Claim: "Input rejected", ChangeRelation: model.ChangeRegression,
+			Reachability: &model.Reachability{Status: model.ReachabilityDemonstrated, Trigger: "input", Path: []string{"check"}, Impact: "rejection"},
+		}
+		reviewers := []model.ReviewerResult{{
+			Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+				Verdict: "request_changes", ContextComplete: true, Findings: []model.Finding{initial},
+			},
+		}}
+		candidates := verdict.BlockingCandidates(reviewers)
+		examined := initial
+		examined.ID, examined.Severity = candidates[0].ID, tc.severity
+		examined.ChangeRelation, examined.Disposition = model.ChangePreExisting, tc.disposition
+		results := []model.ReviewerResult{{
+			Reviewer: "claude-cross-examination", Status: "completed",
+			Report: &model.ReviewReport{ContextComplete: true, Findings: []model.Finding{examined}},
+		}}
+		checks := normalizeCrossExaminations(candidates, results)
+		if len(checks) != 1 || checks[0].ChangeRelation != model.ChangePreExisting || checks[0].Status != "completed" {
+			t.Fatalf("lost examiner attribution: %+v", checks)
+		}
+		decision := verdict.EvaluateWithCrossExaminations("run", model.Target{Finalizable: true}, reviewers, nil, []string{"major"}, 1, checks, time.Now())
+		comparison := verdict.CompareFollowUp(&model.FollowUpContext{}, decision.Findings, reviewers)
+		for _, list := range [][]model.ConsolidatedFinding{decision.Findings, decision.CarryForwardFindings, comparison.New} {
+			if len(list) != 1 || list[0].ChangeRelation != model.ChangeUncertain || list[0].Severity != tc.severity {
+				t.Fatalf("%s produced %+v", tc.disposition, list)
+			}
+		}
+	}
+}
+
 func TestNormalizeCrossExaminationsRejectsMismatchedCandidate(t *testing.T) {
 	candidates := []model.ConsolidatedFinding{{ID: "cora-123", Severity: "major"}}
 	results := []model.ReviewerResult{{

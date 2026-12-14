@@ -281,14 +281,11 @@ func applyCrossExaminations(findings []model.ConsolidatedFinding, examinations [
 			finding.Reachability = examination.Reachability
 		}
 		switch examination.Disposition {
-		case "confirmed":
+		case "confirmed", "demoted":
+			finding.ChangeRelation = consensusLabel(finding.ChangeRelation, examination.ChangeRelation)
 			if examination.EffectiveSeverity != "" {
 				finding.Severity = examination.EffectiveSeverity
 			}
-			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
-			open = append(open, finding)
-		case "demoted":
-			finding.Severity = examination.EffectiveSeverity
 			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
 			open = append(open, finding)
 		case "disproved":
@@ -406,6 +403,7 @@ func mergeCarriedFindings(current, carried []model.ConsolidatedFinding) []model.
 			}
 		}
 		if match < 0 {
+			prior.ChangeRelation = cmp.Or(prior.ChangeRelation, model.ChangeUncertain)
 			merged = append(merged, prior)
 			continue
 		}
