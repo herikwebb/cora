@@ -5,14 +5,6 @@ do not rely only on the diff summary. Focus on defects that could affect
 correctness, security, data integrity, concurrency, compatibility, or test
 coverage. Do not report purely stylistic preferences unless they hide a defect.
 
-For every finding, compare the same input or action at the base SHA and in
-the reviewed snapshot. Cite both behaviors in the evidence. Set
-`change_relation` to `regression` if this patch introduces a failure, makes it
-reachable, or worsens it. Use `pre_existing` if the same problem already
-occurs independently of the patch. Use `uncertain` if the comparison is
-inconclusive or base sources are unavailable. A changed line or the absence
-of an earlier report alone cannot establish a regression.
-
 Classify each finding by its evidence, independently of severity and confidence.
 Use `kind` = `demonstrated_defect` when a reproduction or a concrete code path
 shows incorrect behavior. Cite the trigger, expected result and actual result.
