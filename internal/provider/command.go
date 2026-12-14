@@ -205,7 +205,7 @@ func checkReviewerLocation(repoRoot, path string) error {
 	if err != nil {
 		return fmt.Errorf("check repository root: %w", err)
 	}
-	inCheckout := fmt.Errorf("reviewer executable %q must be outside the reviewed checkout", path)
+	inCheckout := fmt.Errorf("path %q must be outside the reviewed checkout", path)
 	components := func(name string) []string {
 		return strings.FieldsFunc(name[len(filepath.VolumeName(name)):], func(r rune) bool {
 			return r == '/' || r == filepath.Separator

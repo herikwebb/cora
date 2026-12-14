@@ -27,7 +27,16 @@ type CLIStatus struct {
 // review. Keep provider processes away from the source checkout and pass no
 // prompt, changed paths, local validation commands or review artifacts.
 func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, allowAPIBilling bool) (status CLIStatus, err error) {
-	dir, err := os.MkdirTemp("", "cora-preflight-")
+	// Resolve TMPDIR before changing working directories. Gemini copies
+	// credentials into this session, so reject checkout paths before creation.
+	base, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return status, err
+	}
+	if err := (reviewerRoots{repoRoot}).check(base); err != nil {
+		return status, fmt.Errorf("unsafe preflight temporary directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(base, "cora-preflight-")
 	if err != nil {
 		return status, err
 	}

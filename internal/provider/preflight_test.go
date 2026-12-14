@@ -339,3 +339,45 @@ func TestProviderRejectsNestedEnvAndUnsafeFallbacks(t *testing.T) {
 		t.Fatal("executed an interpreter before checking all fallback paths")
 	}
 }
+
+func TestGeminiPreflightRequiresAbsoluteExternalScratchSpace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	geminiTestAuth(t)
+	root, parent := t.TempDir(), t.TempDir()
+	t.Chdir(parent)
+	if err := os.Mkdir("scratch", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, "alias"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults().Reviewers.Gemini
+	cfg.Command = filepath.Join(parent, "gemini")
+	script := `#!/bin/sh
+echo "$HOME" >> "$0.called"
+case "$HOME" in /*) ;; *) exit 2 ;; esac
+[ "$*" = "--version" ] && [ -f "$HOME/.gemini/oauth_creds.json" ] || exit 3
+echo '0.46.0'
+`
+	if err := os.WriteFile(cfg.Command, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, "alias"} {
+		t.Setenv("TMPDIR", dir)
+		if _, err := Preflight(t.Context(), root, "gemini", cfg, false); err == nil || !strings.Contains(err.Error(), "temporary directory") {
+			t.Fatalf("accepted checkout-local TMPDIR %q: %v", dir, err)
+		}
+	}
+	if _, err := os.Stat(cfg.Command + ".called"); !os.IsNotExist(err) {
+		t.Fatal("Gemini ran with a checkout-local temporary directory")
+	}
+	t.Setenv("TMPDIR", "scratch")
+	if status, err := Preflight(t.Context(), root, "gemini", cfg, false); err != nil || status.Auth != "google-oauth" {
+		t.Fatalf("relative external TMPDIR: %+v, %v", status, err)
+	}
+	if entries, err := os.ReadDir("scratch"); err != nil || len(entries) != 0 {
+		t.Fatalf("preflight left a session behind: %v, %v", entries, err)
+	}
+}

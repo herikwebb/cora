@@ -119,8 +119,9 @@ single `env` command in wrappers.
 Relative command paths start at the directory where you launched CORA.
 Use a trusted external wrapper or an installed provider CLI.
 
-These checks run the configured executables in temporary directories. They
-inspect versions and local authentication, including Gemini's cached login
+These checks run the configured executables in temporary directories. Keep
+`TMPDIR` outside the checkout, including when it points through a symlink.
+The checks inspect versions and local authentication, including Gemini's cached login
 and isolated configuration when enabled. Use `--allow-api-billing` to check
 the same authentication policy as a review with that option. Neither command
 sends a prompt, runs validation, acquires a provider slot, or creates a review.
