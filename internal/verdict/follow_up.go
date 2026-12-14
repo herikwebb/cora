@@ -1,6 +1,10 @@
 package verdict
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -15,10 +19,12 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	}
 	report := &model.FollowUpReport{
 		RunID: prior.RunID, AcceptedDesigns: append([]model.DesignDecision{}, prior.AcceptedDesigns...),
-		Resolved: []model.FindingComparison{}, Unresolved: []model.FindingComparison{},
+		ReassessmentHash: FollowUpReassessmentHash(reviewers),
+		Resolved:         []model.FindingComparison{}, Unresolved: []model.FindingComparison{},
 		Unverified: []model.FindingComparison{}, New: []model.ConsolidatedFinding{},
 	}
 	links, matched := matchFollowUp(prior.Findings, current)
+	report.ComparisonIDs = comparisonIDs(prior, current, links)
 	for _, old := range prior.Findings {
 		assessments, allResolved := FollowUpAssessments(old.ID, reviewers)
 		entry := model.FindingComparison{Previous: old, Assessments: assessments}
@@ -31,7 +37,8 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 				if decision.AppliesTo(old.ID) {
 					updated := &report.AcceptedDesigns[i]
 					updated.LinkedIDs = slices.Clone(updated.LinkedIDs)
-					for _, id := range ids {
+					for _, currentID := range ids {
+						id := report.ComparisonID(currentID)
 						if !updated.AppliesTo(id) {
 							updated.LinkedIDs = append(updated.LinkedIDs, id)
 						}
@@ -52,6 +59,24 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		}
 	}
 	return report
+}
+
+// FollowUpReassessmentHash binds every reusable recheck, including evidence
+// hidden by an accepted choice that another reviewer may reopen on retry.
+func FollowUpReassessmentHash(reviewers []model.ReviewerResult) string {
+	hash := sha256.New()
+	encoder := json.NewEncoder(hash)
+	for _, reviewer := range reviewers {
+		r := reviewer.Report
+		if isTargetedSecurityReviewer(reviewer) || reviewer.Status != "completed" || r == nil ||
+			!r.ContextComplete || r.Verdict == "abstain" || len(r.Reassessments) == 0 {
+			continue
+		}
+		// Strings and string-only reassessments always encode into a hash.
+		_ = encoder.Encode(reviewer.Reviewer)
+		_ = encoder.Encode(r.Reassessments)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // FollowUpAssessments derives the evidence recorded for a prior finding.
@@ -88,6 +113,45 @@ func FollowUpAssessments(id string, reviewers []model.ReviewerResult) (map[strin
 	return assessments, allResolved
 }
 
+// A location may now hold a different concern. Reserve prior identities for
+// their own rechecks and design choices, without renaming consensus findings.
+func comparisonIDs(prior *model.FollowUpContext, current []model.ConsolidatedFinding, links map[string][]string) map[string]string {
+	reserved, used := make(map[string]bool), make(map[string]bool)
+	for _, old := range prior.Findings {
+		reserved[old.ID] = true
+	}
+	for _, decision := range prior.AcceptedDesigns {
+		reserved[decision.FindingID] = true
+		for _, id := range decision.LinkedIDs {
+			reserved[id] = true
+		}
+	}
+	for _, f := range current {
+		used[f.ID] = true
+	}
+	aliases := make(map[string]string)
+	for _, f := range current {
+		if !reserved[f.ID] || slices.Contains(links[f.ID], f.ID) {
+			continue
+		}
+		// Keep the original comparison ID for a simple move where possible.
+		var id string
+		for _, old := range prior.Findings {
+			if ids := links[old.ID]; len(ids) == 1 && ids[0] == f.ID && !used[old.ID] {
+				id = old.ID
+				break
+			}
+		}
+		for n := 2; id == ""; n++ {
+			if candidate := fmt.Sprintf("%s-%d", f.ID, n); !reserved[candidate] && !used[candidate] {
+				id = candidate
+			}
+		}
+		aliases[f.ID], used[id] = id, true
+	}
+	return aliases
+}
+
 // Link every explicit reference before trying to infer line moves. Different
 // reviewers may trace a single old issue to separate locations in this run.
 func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]string, map[string]bool) {
@@ -100,13 +164,15 @@ func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]
 				matched[f.ID] = true
 			}
 		}
-		// A moved finding can occupy a resolved finding's old line and
-		// inherit its location-derived ID. Trust explicit reviewer links first.
+	}
+	// Reserve both ends of every explicit link. A new issue can inherit
+	// the old location-derived ID even when the old issue moved elsewhere.
+	for _, f := range current {
 		if matched[f.ID] {
 			continue
 		}
 		for _, old := range previous {
-			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) {
+			if len(links[old.ID]) == 0 && (f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID)) {
 				links[old.ID] = append(links[old.ID], f.ID)
 				matched[f.ID] = true
 			}

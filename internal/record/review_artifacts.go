@@ -188,6 +188,9 @@ func validateDecisionBinding(run Run, manifest model.Manifest) error {
 		return errors.New("recorded decision and manifest disagree on the follow-up source")
 	}
 	if comparison := decision.FollowUp; comparison != nil {
+		if comparison.ReassessmentHash != "" && comparison.ReassessmentHash != verdict.FollowUpReassessmentHash(manifest.Reviewers) {
+			return errors.New("recorded decision and manifest disagree on follow-up assessments")
+		}
 		for _, group := range [][]model.FindingComparison{comparison.Resolved, comparison.Unresolved, comparison.Unverified} {
 			for _, entry := range group {
 				assessments, _ := verdict.FollowUpAssessments(entry.Previous.ID, manifest.Reviewers)

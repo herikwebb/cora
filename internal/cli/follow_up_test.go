@@ -14,6 +14,7 @@ import (
 
 	"github.com/herikwebb/cora/internal/model"
 	"github.com/herikwebb/cora/internal/record"
+	"github.com/herikwebb/cora/internal/verdict"
 )
 
 func TestFollowUpReviewsChangedCommitAndRetainsHistoryOnRetry(t *testing.T) {
@@ -89,6 +90,12 @@ cat > "$2" <<'REPORT'
 		if err := store.ValidateReviewArtifacts(run, manifest); err != nil {
 			t.Fatal(err)
 		}
+		if manifest.FollowUp != nil {
+			prompt, err := os.ReadFile(filepath.Join(run.Path, "prompt.md"))
+			if err != nil || !bytes.Contains(prompt, []byte(`"reassessments": null`)) {
+				t.Fatalf("follow-up prompt lacks guidance for targeted passes: %v", err)
+			}
+		}
 		return manifest, decision
 	}
 	report := model.ReviewReport{
@@ -104,7 +111,10 @@ cat > "$2" <<'REPORT'
 	}
 	commit("fixed")
 	report.Findings = nil
-	report.Reassessments = []model.Reassessment{{FindingID: original.Findings[0].ID, Status: "resolved", Evidence: "A default now covers empty input"}}
+	report.Reassessments = []model.Reassessment{
+		{FindingID: original.Findings[0].ID, Status: "resolved", Evidence: "A default now covers empty input"},
+		{FindingID: original.Findings[1].ID, Status: "resolved", Evidence: "Clients accept the new spelling"},
+	}
 	next, decision := invoke(t, report, "review", "--follow-up", "latest", "--accept-design", original.Findings[1].ID+"=Preserve the new format")
 	if next.ParentRunID != "" || next.Target.DiffHash == first.Target.DiffHash || next.FollowUp == nil || next.FollowUp.RunID != first.RunID || len(next.CarriedFindings) != 0 || next.Reviewers[0].ReusedFromRunID != "" {
 		t.Fatalf("not a fresh review: %#v", next)
@@ -148,6 +158,28 @@ cat > "$2" <<'REPORT'
 		}
 		if err := record.WriteJSON(path, next); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("selective retry reopens an accepted design", func(t *testing.T) {
+		lineage, err := store.ExactDiffReviewerLineage(retryRun, child.Target, child.RepositoryIdentity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A fresh reviewer reports the same issue, making the retained
+		// reviewer's previously hidden evidence visible in the comparison.
+		reopened := verdict.CompareFollowUp(child.FollowUp, original.Findings[1:], lineage.Reviewers)
+		accepted := &child.Reviewers[0].Report.Reassessments[1]
+		if len(reopened.Unresolved) != 1 || reopened.Unresolved[0].Assessments["codex"] != *accepted {
+			t.Fatalf("reopened design = %+v", reopened)
+		}
+		saved := accepted.Evidence
+		accepted.Evidence = "altered after review"
+		if err := record.WriteJSON(filepath.Join(retryRun.Path, "manifest.json"), child); err != nil {
+			t.Fatal(err)
+		}
+		accepted.Evidence = saved
+		if _, err := store.ExactDiffReviewerLineage(retryRun, child.Target, child.RepositoryIdentity); err == nil || !strings.Contains(err.Error(), "follow-up assessments") {
+			t.Fatalf("altered design evidence error = %v", err)
 		}
 	})
 	assessment := &child.Reviewers[0].Report.Reassessments[0]
@@ -197,6 +229,54 @@ cat > "$2" <<'REPORT'
 	writeCLIFile(t, filepath.Join(original.RecordPath, "target.diff"), "corrupt")
 	if _, err := loadFollowUp(store, first.RunID, first.RepositoryIdentity, nil); err == nil || !strings.Contains(err.Error(), "target.diff") {
 		t.Fatalf("tampered patch error = %v", err)
+	}
+}
+
+func TestFollowUpKeepsDistinctIssuesAtReusedLocations(t *testing.T) {
+	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{
+		{ID: "read", File: "app.go", Line: 10, Claim: "Missing timeout"},
+		{ID: "write", File: "app.go", Line: 100, Claim: "Missing timeout"},
+	}}
+	moved := first.Findings[0]
+	moved.SourceIDs = []string{"write"}
+	for _, choice := range [][]string{nil, {"read=Keep read behavior"}, {"write=Keep write behavior"}} {
+		history, err := followUpContext(first, choice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := model.Decision{RunID: "second", Findings: []model.ConsolidatedFinding{moved}}
+		second.FollowUp = verdict.CompareFollowUp(history, second.Findings, nil)
+		next, err := followUpContext(second, nil)
+		if err != nil || len(next.Findings) == 0 || next.Findings[0].ID != "write" || second.Findings[0].ID != "read" ||
+			len(second.FollowUp.Unresolved) != 1 || second.FollowUp.Unresolved[0].CurrentID != "read" {
+			t.Fatalf("moved finding lost its identity or decision link: %+v, %+v, %v", next, second, err)
+		}
+		var output bytes.Buffer
+		printFollowUp(&output, second.FollowUp)
+		if !strings.Contains(output.String(), "current finding read, use write") {
+			t.Fatalf("missing comparison ID in %s", output.String())
+		}
+		if len(choice) > 0 {
+			accepted := next.AcceptedDesigns[0]
+			if accepted.AppliesTo("read") == accepted.AppliesTo("write") {
+				t.Fatalf("design applies to both issues: %+v", accepted)
+			}
+			other := "read"
+			if accepted.AppliesTo(other) {
+				other = "write"
+			}
+			silent := verdict.CompareFollowUp(next, nil, nil)
+			if !slices.ContainsFunc(silent.Unverified, func(entry model.FindingComparison) bool { return entry.Previous.ID == other }) {
+				t.Fatalf("choice hid a separate issue: %+v", silent)
+			}
+			continue
+		}
+		third := verdict.CompareFollowUp(next, nil, []model.ReviewerResult{{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+			Verdict: "approve", ContextComplete: true, Reassessments: []model.Reassessment{{FindingID: "read", Status: "resolved", Evidence: "Read timeout added"}},
+		}}})
+		if len(third.Resolved) != 1 || third.Resolved[0].Previous.ID != "read" || len(third.Unverified) != 1 || third.Unverified[0].Previous.ID != "write" {
+			t.Fatalf("one answer resolved two concerns: %+v", third)
+		}
 	}
 }
 

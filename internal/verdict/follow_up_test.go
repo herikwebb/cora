@@ -73,6 +73,24 @@ func TestFollowUpReservesExplicitLinksBeforeMatchingMovedClaims(t *testing.T) {
 	}
 }
 
+func TestFollowUpReservesOldLocationAfterExplicitMove(t *testing.T) {
+	old := model.ConsolidatedFinding{ID: "old", File: "app.go", Line: 10, Claim: "Missing timeout"}
+	moved, fresh := old, old
+	moved.ID, moved.Line, moved.SourceIDs = "moved", 100, []string{"old"}
+	fresh.SourceIDs = []string{"new"}
+	for _, current := range [][]model.ConsolidatedFinding{{fresh, moved}, {moved, fresh}} {
+		prior := &model.FollowUpContext{Findings: []model.ConsolidatedFinding{old}, AcceptedDesigns: []model.DesignDecision{{FindingID: "old"}}}
+		report := CompareFollowUp(prior, current, nil)
+		if len(report.Unresolved) != 1 || report.Unresolved[0].CurrentID != moved.ID || len(report.Unresolved[0].AdditionalCurrentIDs) != 0 ||
+			len(report.New) != 1 || report.New[0].ID != fresh.ID {
+			t.Fatalf("new issue linked to moved issue: %+v", report)
+		}
+		if report.AcceptedDesigns[0].AppliesTo(report.ComparisonID(fresh.ID)) || !report.AcceptedDesigns[0].AppliesTo(report.ComparisonID(moved.ID)) {
+			t.Fatalf("design followed the old location: %+v", report)
+		}
+	}
+}
+
 func TestFollowUpExplicitLinkWinsOverReusedLocation(t *testing.T) {
 	a := model.Finding{ID: "F1", File: "app.go", Line: 10, Claim: "Missing timeout", Severity: "minor"}
 	b := a
