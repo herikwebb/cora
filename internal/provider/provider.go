@@ -685,6 +685,7 @@ func validateClaudeFinalization(candidate, finalized model.ReviewReport) error {
 		report.Findings = slices.Clone(report.Findings)
 		for i := range report.Findings {
 			f := &report.Findings[i]
+			f.Kind = cmp.Or(f.Kind, model.KindUncertain)
 			f.ChangeRelation = cmp.Or(f.ChangeRelation, model.ChangeUncertain)
 		}
 		return report
@@ -1592,7 +1593,7 @@ func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
 		return model.ReviewReport{}, fmt.Errorf("invalid findings: %w", err)
 	}
 	for i, finding := range findings {
-		if _, err := requiredReportFields(finding, fmt.Sprintf("finding %d", i), "change_relation"); err != nil {
+		if _, err := requiredReportFields(finding, fmt.Sprintf("finding %d", i), "change_relation", "kind"); err != nil {
 			return model.ReviewReport{}, err
 		}
 	}
@@ -1603,6 +1604,9 @@ func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
 	for i, finding := range report.Findings {
 		if finding.ChangeRelation == "" {
 			return model.ReviewReport{}, fmt.Errorf("finding %d requires change_relation", i)
+		}
+		if finding.Kind == "" {
+			return model.ReviewReport{}, fmt.Errorf("finding %d requires kind", i)
 		}
 	}
 	return report, nil
@@ -1640,6 +1644,11 @@ func validateReport(report model.ReviewReport) error {
 		case "blocker", "major", "minor", "note":
 		default:
 			return fmt.Errorf("finding %d has invalid severity %q", i, finding.Severity)
+		}
+		switch finding.Kind {
+		case "", model.KindDefect, model.KindPreference, model.KindUncertain:
+		default:
+			return fmt.Errorf("finding %d has invalid kind %q", i, finding.Kind)
 		}
 		switch finding.ChangeRelation {
 		case "", model.ChangeRegression, model.ChangePreExisting, model.ChangeUncertain:

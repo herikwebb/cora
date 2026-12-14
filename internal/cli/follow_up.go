@@ -42,6 +42,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 		history.Findings = continuedFindings(prior, history.Findings)
 		// A silent or interrupted pass cannot make an old concern disappear.
 		for _, entry := range prior.Unverified {
+			entry.Previous.RequiresVerification = entry.NeedsFollowUpEvidence()
 			history.Findings = append(history.Findings, entry.Previous)
 		}
 	}
@@ -70,6 +71,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 func continuedFindings(prior *model.FollowUpReport, current []model.ConsolidatedFinding) []model.ConsolidatedFinding {
 	byCurrent := make(map[string][]model.ConsolidatedFinding)
 	for _, entry := range prior.Unresolved {
+		entry.Previous.RequiresVerification = entry.NeedsFollowUpEvidence()
 		byCurrent[entry.CurrentID] = append(byCurrent[entry.CurrentID], entry.Previous)
 		for _, id := range entry.AdditionalCurrentIDs {
 			byCurrent[id] = append(byCurrent[id], entry.Previous)
@@ -80,6 +82,9 @@ func continuedFindings(prior *model.FollowUpReport, current []model.Consolidated
 	for _, finding := range current {
 		previous := byCurrent[finding.ID]
 		if len(previous) < 2 {
+			if len(previous) == 1 && previous[0].RequiresVerification {
+				finding.RequiresVerification = true
+			}
 			finding.ID = prior.ComparisonID(finding.ID)
 			previous = []model.ConsolidatedFinding{finding}
 		}
@@ -132,7 +137,7 @@ func printFollowUp(w io.Writer, report *model.FollowUpReport) {
 		items := groups[group.label]
 		fmt.Fprintf(w, "  %s (%d)\n", group.name, len(items))
 		for _, f := range items {
-			fmt.Fprintf(w, "    %s %s:%d %s\n", f.ID, f.File, f.Line, f.Claim)
+			fmt.Fprintf(w, "    %s %s:%d %s (%s, %.0f%% confidence)\n", f.ID, f.File, f.Line, f.Claim, findingKindLabel(f.Kind), f.Confidence*100)
 		}
 	}
 	fmt.Fprintf(w, "  Accepted design decisions (%d)\n", len(report.AcceptedDesigns))

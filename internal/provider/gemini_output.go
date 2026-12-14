@@ -107,7 +107,7 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 	for index, raw := range findings {
 		location := fmt.Sprintf("findings[%d]", index)
 		finding, err := geminiReportObject(raw, location, []string{
-			"id", "severity", "confidence", "change_relation", "file", "line", "claim", "evidence", "suggested_fix", "disposition", "reachability",
+			"id", "severity", "confidence", "change_relation", "kind", "file", "line", "claim", "evidence", "suggested_fix", "disposition", "reachability",
 		}, []string{"disposition", "reachability"})
 		if err != nil {
 			return model.ReviewReport{}, err
@@ -140,6 +140,9 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 		// Only historical reports and checkpoints may lack a classification.
 		if finding.ChangeRelation == "" {
 			return model.ReviewReport{}, fmt.Errorf("finding %d has an empty change_relation", index)
+		}
+		if finding.Kind == "" {
+			return model.ReviewReport{}, fmt.Errorf("finding %d has an empty kind", index)
 		}
 		if finding.Line < 0 {
 			return model.ReviewReport{}, fmt.Errorf("finding %d has a negative line", index)

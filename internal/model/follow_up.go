@@ -37,6 +37,20 @@ type FindingComparison struct {
 	Assessments          map[string]Reassessment `json:"assessments,omitempty"`
 }
 
+// A design rationale can settle only an undisputed preference. An explicit
+// objection needs a recheck even when the reviewer supplied no new finding.
+func (c FindingComparison) NeedsFollowUpEvidence() bool {
+	if c.Previous.RequiresVerification || c.Previous.Kind != KindPreference {
+		return true
+	}
+	for _, assessment := range c.Assessments {
+		if assessment.Status != "resolved" {
+			return true
+		}
+	}
+	return false
+}
+
 type FollowUpReport struct {
 	ComparisonIDs    map[string]string     `json:"comparison_ids,omitempty"`
 	RunID            string                `json:"run_id"`

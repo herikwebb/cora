@@ -258,14 +258,40 @@ func TestCrossExaminationCanDisproveUncorroboratedMajor(t *testing.T) {
 	}
 }
 
-func TestDisprovalClearsEchoedChangeAttribution(t *testing.T) {
-	for _, relation := range []string{model.ChangeRegression, model.ChangePreExisting} {
-		findings := []model.ConsolidatedFinding{{ID: "F1", ChangeRelation: relation}}
-		exams := []model.CrossExamination{{FindingID: "F1", Status: "completed", Disposition: "disproved", ChangeRelation: relation}}
+func TestDisprovalReconcilesClassificationsWithoutEditingReports(t *testing.T) {
+	reporter := completedReview("codex", "request_changes")
+	claim := blockingFinding("F1")
+	claim.Kind, claim.ChangeRelation = model.KindDefect, model.ChangeRegression
+	reporter.Report.Findings = []model.Finding{claim}
+	reviewers := []model.ReviewerResult{reporter, completedReview("claude", "approve")}
+	for _, examiner := range []model.CrossExamination{
+		{Kind: model.KindUncertain, ChangeRelation: model.ChangeUncertain},
+		{Kind: model.KindPreference, ChangeRelation: model.ChangePreExisting},
+		{Kind: model.KindDefect, ChangeRelation: model.ChangeRegression},
+	} {
+		examiner.FindingID = BlockingCandidates(reviewers)[0].ID
+		examiner.Status, examiner.Disposition = "completed", "disproved"
+		examiner.Reachability = &model.Reachability{Status: model.ReachabilityNotDemonstrated}
+		decision := EvaluateWithCrossExaminations("run", finalTarget(), reviewers, nil, []string{"major"}, 2, []model.CrossExamination{examiner}, time.Now())
+		if len(decision.RejectedFindings) != 1 || decision.RejectedFindings[0].Kind != model.KindUncertain ||
+			decision.RejectedFindings[0].ChangeRelation != model.ChangeUncertain || reporter.Report.Findings[0] != claim {
+			t.Fatalf("disproval = %+v, original = %+v", decision.RejectedFindings, reporter.Report.Findings)
+		}
+	}
+}
+
+func TestDisprovalClearsEchoedClassifications(t *testing.T) {
+	for _, labels := range []struct{ relation, kind string }{
+		{model.ChangeRegression, model.KindDefect},
+		{model.ChangePreExisting, model.KindPreference},
+	} {
+		findings := []model.ConsolidatedFinding{{ID: "F1", ChangeRelation: labels.relation, Kind: labels.kind}}
+		exams := []model.CrossExamination{{FindingID: "F1", Status: "completed", Disposition: "disproved", ChangeRelation: labels.relation, Kind: labels.kind}}
 		_, rejected, _ := applyCrossExaminations(findings, exams, false)
-		if len(rejected) != 1 || rejected[0].ChangeRelation != model.ChangeUncertain ||
-			findings[0].ChangeRelation != relation || exams[0].ChangeRelation != relation {
-			t.Fatalf("disproved %q attribution = %+v, original = %+v, examination = %+v", relation, rejected, findings, exams)
+		if len(rejected) != 1 || rejected[0].ChangeRelation != model.ChangeUncertain || rejected[0].Kind != model.KindUncertain ||
+			findings[0].ChangeRelation != labels.relation || exams[0].ChangeRelation != labels.relation ||
+			findings[0].Kind != labels.kind || exams[0].Kind != labels.kind {
+			t.Fatalf("disproved %+v = %+v, original = %+v, examination = %+v", labels, rejected, findings, exams)
 		}
 	}
 }
@@ -288,6 +314,35 @@ func TestCrossExaminationDemotionRespectsBlockingPolicy(t *testing.T) {
 	strict := EvaluateWithCrossExaminations("run", finalTarget(), reviewers, nil, []string{"blocker", "major", "minor"}, 2, examinations, time.Unix(1, 0))
 	if strict.State != model.StateChangesRequested {
 		t.Fatalf("strict demotion decision = %#v", strict)
+	}
+}
+
+func TestCrossExaminationClassificationsRequireAgreement(t *testing.T) {
+	original := model.ConsolidatedFinding{ID: "issue", Severity: "major", Kind: model.KindDefect, ChangeRelation: model.ChangeRegression}
+	for _, tc := range []struct{ disposition, severity, kind, relation, wantKind, wantRelation string }{
+		{"demoted", "minor", model.KindDefect, model.ChangePreExisting, model.KindDefect, model.ChangeUncertain},
+		{"confirmed", "major", model.KindUncertain, model.ChangeRegression, model.KindUncertain, model.ChangeRegression},
+		{"confirmed", "major", "", "", model.KindUncertain, model.ChangeUncertain},
+	} {
+		examination := model.CrossExamination{
+			FindingID: original.ID, Status: "completed", Reviewer: "claude-cross-examination",
+			Disposition: tc.disposition, EffectiveSeverity: tc.severity, Kind: tc.kind, ChangeRelation: tc.relation,
+		}
+		open, _, incomplete := applyCrossExaminations([]model.ConsolidatedFinding{original}, []model.CrossExamination{examination}, false)
+		if incomplete || len(open) != 1 || open[0].Kind != tc.wantKind || open[0].ChangeRelation != tc.wantRelation {
+			t.Fatalf("examiner %+v produced %+v", examination, open)
+		}
+	}
+}
+
+func TestCarriedLegacyFindingGetsLabelsOnlyInNewConsensus(t *testing.T) {
+	old := []model.ConsolidatedFinding{{ID: "legacy", Severity: "minor"}}
+	merged := mergeCarriedFindings(nil, old)
+	if len(merged) != 1 || merged[0].Kind != model.KindUncertain || merged[0].ChangeRelation != model.ChangeUncertain {
+		t.Fatalf("missing classification defaults: %+v", merged)
+	}
+	if old[0].Kind != "" || old[0].ChangeRelation != "" {
+		t.Fatalf("changed legacy finding: %+v", old)
 	}
 }
 

@@ -181,3 +181,38 @@ func TestFollowUpFreshDefectWinsOverAcceptedChoiceAndResolution(t *testing.T) {
 		t.Fatalf("comparison = %#v", report)
 	}
 }
+
+func TestDesignRationaleDoesNotRetireADemonstratedDefect(t *testing.T) {
+	prior := &model.FollowUpContext{
+		Findings:        []model.ConsolidatedFinding{{ID: "defect", Kind: model.KindDefect}},
+		AcceptedDesigns: []model.DesignDecision{{FindingID: "defect", Reason: "Keep the API contract"}},
+	}
+	report := CompareFollowUp(prior, nil, []model.ReviewerResult{completedReview("codex", "approve")})
+	if len(report.Unverified) != 1 || len(report.AcceptedDesigns) != 1 || len(report.Resolved) > 0 {
+		t.Fatalf("unverified defect disappeared: %+v", report)
+	}
+}
+
+func TestConflictingFindingKindsRemainUncertain(t *testing.T) {
+	a, b := blockingFinding("a"), blockingFinding("b")
+	a.Kind, b.Kind = model.KindPreference, model.KindDefect
+	a.Confidence, b.Confidence = .99, .55
+	first, second := findingWithReviewer{"codex", a}, findingWithReviewer{"claude", b}
+	one := consolidateFindings([]findingWithReviewer{first})
+	two := consolidateFindings([]findingWithReviewer{second})
+	if one[0].Kind != model.KindPreference || two[0].Kind != model.KindDefect {
+		t.Fatalf("evidence type inferred from confidence: %+v, %+v", one, two)
+	}
+	for _, result := range [][]model.ConsolidatedFinding{
+		consolidateFindings([]findingWithReviewer{first, second}),
+		mergeCarriedFindings(one, two),
+	} {
+		if len(result) != 1 || result[0].Kind != model.KindUncertain {
+			t.Fatalf("disputed classification = %+v", result)
+		}
+		prior := &model.FollowUpContext{Findings: result, AcceptedDesigns: []model.DesignDecision{{FindingID: result[0].ID, Reason: "Preserve the contract"}}}
+		if report := CompareFollowUp(prior, nil, nil); len(report.Unverified) != 1 {
+			t.Fatalf("disputed defect lost after accepting a design rationale: %+v", report)
+		}
+	}
+}

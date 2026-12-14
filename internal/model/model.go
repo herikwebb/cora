@@ -33,6 +33,10 @@ const (
 	ChangeRegression  = "regression"
 	ChangePreExisting = "pre_existing"
 	ChangeUncertain   = "uncertain"
+
+	KindDefect     = "demonstrated_defect"
+	KindPreference = "design_preference"
+	KindUncertain  = "uncertain"
 )
 
 type Finding struct {
@@ -40,6 +44,7 @@ type Finding struct {
 	Severity       string        `json:"severity"`
 	Confidence     float64       `json:"confidence"`
 	ChangeRelation string        `json:"change_relation"`
+	Kind           string        `json:"kind"`
 	File           string        `json:"file"`
 	Line           int           `json:"line"`
 	Claim          string        `json:"claim"`
@@ -63,6 +68,7 @@ func (f Finding) MarshalJSON() ([]byte, error) {
 		Severity       string        `json:"severity"`
 		Confidence     float64       `json:"confidence"`
 		ChangeRelation string        `json:"change_relation"`
+		Kind           string        `json:"kind"`
 		File           string        `json:"file"`
 		Line           int           `json:"line"`
 		Claim          string        `json:"claim"`
@@ -74,6 +80,7 @@ func (f Finding) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wireFinding{
 		ID: f.ID, Severity: f.Severity, Confidence: f.Confidence, File: f.File,
 		ChangeRelation: cmp.Or(f.ChangeRelation, ChangeUncertain),
+		Kind:           cmp.Or(f.Kind, KindUncertain),
 		Line:           f.Line, Claim: f.Claim, Evidence: f.Evidence, SuggestedFix: f.SuggestedFix,
 		Disposition: disposition, Reachability: f.Reachability,
 	})
@@ -106,6 +113,8 @@ func ValidReachabilityStatus(status string) bool {
 }
 
 type ConsolidatedFinding struct {
+	Kind                 string        `json:"kind,omitempty"`
+	RequiresVerification bool          `json:"requires_verification,omitempty"`
 	ChangeRelation       string        `json:"change_relation,omitempty"`
 	ID                   string        `json:"id"`
 	Severity             string        `json:"severity"`
@@ -127,6 +136,7 @@ type ConsolidatedFinding struct {
 
 type CrossExamination struct {
 	FindingID         string        `json:"finding_id"`
+	Kind              string        `json:"kind,omitempty"`
 	ChangeRelation    string        `json:"change_relation,omitempty"`
 	Reviewer          string        `json:"reviewer"`
 	Status            string        `json:"status"`

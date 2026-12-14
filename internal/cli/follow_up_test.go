@@ -103,7 +103,7 @@ cat > "$2" <<'REPORT'
 		SchemaVersion: "1", Verdict: "approve", ContextComplete: true,
 		Findings: []model.Finding{
 			{ID: "F1", File: "app.txt", Line: 1, Severity: "minor", Claim: "Unexpected empty output", Evidence: "No default"},
-			{ID: "F2", File: "app.txt", Line: 12, Severity: "note", Claim: "Retain the old spelling", Evidence: "The external format changed"},
+			{ID: "F2", File: "app.txt", Line: 12, Severity: "note", Kind: model.KindPreference, Claim: "Retain the old spelling", Evidence: "The external format changed"},
 		},
 	}
 	first, original := invoke(t, report, "review")
@@ -233,9 +233,83 @@ cat > "$2" <<'REPORT'
 	}
 }
 
+func TestAcceptedPreferenceRetainsExplicitObjectionsAcrossReviews(t *testing.T) {
+	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{{ID: "old", Kind: model.KindPreference, Claim: "Retain the response format"}}}
+	choice := []string{"old=Keep the new response format"}
+	accepted, err := followUpContext(first, choice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if silent := verdict.CompareFollowUp(accepted, nil, nil); len(silent.Unverified) != 0 || len(silent.AcceptedDesigns) != 1 {
+		t.Fatalf("undisputed choice: %+v", silent)
+	}
+	reviewer := func(status string) []model.ReviewerResult {
+		return []model.ReviewerResult{{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+			Verdict: "approve", ContextComplete: true,
+			Reassessments: []model.Reassessment{{FindingID: "old", Status: status, Evidence: "Checked the existing client"}},
+		}}}
+	}
+	for _, status := range []string{"uncertain", "unresolved"} {
+		objection := verdict.CompareFollowUp(accepted, nil, reviewer(status))
+		if len(objection.Unverified) != 1 || objection.Unverified[0].Assessments["codex"].Evidence == "" || len(objection.AcceptedDesigns) != 1 {
+			t.Fatalf("%s objection lost: %+v", status, objection)
+		}
+		// Accept the choice only after the reviewer objected.
+		history, err := followUpContext(first, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := model.Decision{RunID: "second", FollowUp: verdict.CompareFollowUp(history, nil, reviewer(status))}
+		next, err := followUpContext(second, choice)
+		if err != nil || len(next.Findings) != 1 || !next.Findings[0].RequiresVerification || second.FollowUp.Unverified[0].Previous.RequiresVerification {
+			t.Fatalf("verification requirement: %+v, %v", next, err)
+		}
+		silent := verdict.CompareFollowUp(next, nil, nil)
+		if len(silent.Unverified) != 1 || len(silent.AcceptedDesigns) != 1 {
+			t.Fatalf("silence cleared objection: %+v", silent)
+		}
+		if resolved := verdict.CompareFollowUp(next, nil, reviewer("resolved")); len(resolved.Resolved) != 1 {
+			t.Fatalf("explicit recheck failed: %+v", resolved)
+		}
+	}
+}
+
+func TestAcceptedDesignCannotRetireAnUnverifiedDefectAcrossReviews(t *testing.T) {
+	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{{ID: "old", Kind: model.KindDefect, Claim: "Empty response"}}}
+	history, err := followUpContext(first, []string{"old=Retain the API contract"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{model.KindUncertain, model.KindPreference} {
+		second := model.Decision{RunID: "second", Findings: []model.ConsolidatedFinding{{ID: "moved", SourceIDs: []string{"old"}, Kind: kind}}}
+		second.FollowUp = verdict.CompareFollowUp(history, second.Findings, nil)
+		next, err := followUpContext(second, nil)
+		if err != nil || len(next.Findings) != 1 || !next.Findings[0].RequiresVerification || second.Findings[0].RequiresVerification {
+			t.Fatalf("lost prior verification requirement or mutated decision: %+v, %v", next, err)
+		}
+		third := model.Decision{RunID: "third", FollowUp: verdict.CompareFollowUp(next, nil, nil)}
+		if len(third.FollowUp.Unverified) != 1 || len(third.FollowUp.AcceptedDesigns) != 1 {
+			t.Fatalf("unverified defect dropped after %s classification: %+v", kind, third.FollowUp)
+		}
+		remaining, err := followUpContext(third, nil)
+		if err != nil || len(remaining.Findings) != 1 || remaining.Findings[0].ID != "moved" {
+			t.Fatalf("lost unresolved finding: %+v, %v", remaining, err)
+		}
+		resolved := verdict.CompareFollowUp(remaining, nil, []model.ReviewerResult{{
+			Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+				Verdict: "approve", ContextComplete: true,
+				Reassessments: []model.Reassessment{{FindingID: "moved", Status: "resolved", Evidence: "The response now contains the default value"}},
+			},
+		}})
+		if len(resolved.Resolved) != 1 || len(resolved.Unverified) != 0 {
+			t.Fatalf("explicit recheck did not close finding: %+v", resolved)
+		}
+	}
+}
+
 func TestFollowUpDoesNotShareDesignAcceptanceAcrossCombinedFindings(t *testing.T) {
-	read := model.Finding{ID: "read", File: "app.go", Line: 10, Severity: "minor", Claim: "Missing read timeout"}
-	write := model.Finding{ID: "write", File: "app.go", Line: 100, Severity: "minor", Claim: "Missing write timeout"}
+	read := model.Finding{ID: "read", File: "app.go", Line: 10, Kind: model.KindPreference, Severity: "minor", Claim: "Missing read timeout"}
+	write := model.Finding{ID: "write", File: "app.go", Line: 100, Kind: model.KindDefect, Severity: "minor", Claim: "Missing write timeout"}
 	review := func(findings ...model.Finding) []model.ReviewerResult {
 		return []model.ReviewerResult{{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{Verdict: "approve", ContextComplete: true, Findings: findings}}}
 	}
@@ -259,6 +333,11 @@ func TestFollowUpDoesNotShareDesignAcceptanceAcrossCombinedFindings(t *testing.T
 		if err != nil || len(next.Findings) != 2 || next.AcceptedDesigns[0].AppliesTo(write.ID) {
 			t.Fatalf("design choice spread after consolidation: %+v, %v", next, err)
 		}
+		for _, issue := range next.Findings {
+			if issue.RequiresVerification != (issue.ID == write.ID) {
+				t.Fatalf("shared verification requirements: %+v", next.Findings)
+			}
+		}
 		third := review()
 		third[0].Report.Reassessments = []model.Reassessment{{FindingID: write.ID, Status: "uncertain", Evidence: "Write timeout remains unclear"}}
 		report := verdict.CompareFollowUp(next, nil, third)
@@ -272,8 +351,8 @@ func TestFollowUpDoesNotShareDesignAcceptanceAcrossCombinedFindings(t *testing.T
 
 func TestFollowUpKeepsDistinctIssuesAtReusedLocations(t *testing.T) {
 	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{
-		{ID: "read", File: "app.go", Line: 10, Claim: "Missing timeout"},
-		{ID: "write", File: "app.go", Line: 100, Claim: "Missing timeout"},
+		{ID: "read", File: "app.go", Line: 10, Kind: model.KindPreference, Claim: "Missing timeout"},
+		{ID: "write", File: "app.go", Line: 100, Kind: model.KindDefect, Claim: "Missing timeout"},
 	}}
 	moved := first.Findings[0]
 	moved.SourceIDs = []string{"write"}
@@ -285,7 +364,7 @@ func TestFollowUpKeepsDistinctIssuesAtReusedLocations(t *testing.T) {
 		second := model.Decision{RunID: "second", Findings: []model.ConsolidatedFinding{moved}}
 		second.FollowUp = verdict.CompareFollowUp(history, second.Findings, nil)
 		next, err := followUpContext(second, nil)
-		if err != nil || len(next.Findings) == 0 || next.Findings[0].ID != "write" || second.Findings[0].ID != "read" ||
+		if err != nil || len(next.Findings) == 0 || next.Findings[0].ID != "write" || !next.Findings[0].RequiresVerification || second.Findings[0].ID != "read" ||
 			len(second.FollowUp.Unresolved) != 1 || second.FollowUp.Unresolved[0].CurrentID != "read" {
 			t.Fatalf("moved finding lost its identity or decision link: %+v, %+v, %v", next, second, err)
 		}
@@ -350,5 +429,19 @@ func TestNewFollowUpFindingsAreGroupedByCause(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("wanted %q in %s", want, out.String())
 		}
+	}
+}
+
+func TestFindingKindIsIndependentOfSeverityAndConfidence(t *testing.T) {
+	decision := model.Decision{Findings: []model.ConsolidatedFinding{
+		{ID: "a", Severity: "minor", Kind: model.KindDefect, Claim: "API fails", Confidence: .99},
+		{ID: "b", Severity: "minor", Kind: model.KindPreference, Claim: "Choose a different layout", Confidence: .55},
+	}}
+	var out bytes.Buffer
+	printConsolidatedDetails(&out, decision)
+	if strings.Count(out.String(), "Severity: Medium") != 2 ||
+		!strings.Contains(out.String(), "Kind: demonstrated defect\n    Confidence: 99%") ||
+		!strings.Contains(out.String(), "Kind: design preference\n    Confidence: 55%") {
+		t.Fatalf("missing distinct assessments: %s", out.String())
 	}
 }

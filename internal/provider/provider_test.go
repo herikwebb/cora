@@ -449,13 +449,18 @@ func TestClaudeFinalizationAcceptsLegacyCheckpointEcho(t *testing.T) {
 	if err := json.Unmarshal([]byte(contents), &finalized); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateClaudeFinalization(candidate, finalized); err != nil || candidate.Findings[0].ChangeRelation != "" {
+	if err := validateClaudeFinalization(candidate, finalized); err != nil || candidate.Findings[0].ChangeRelation != "" || candidate.Findings[0].Kind != "" {
 		t.Fatalf("checkpoint echo changed or rejected: %+v, %v", candidate, err)
 	}
 	finalized.Reassessments = []model.Reassessment{}
 	if err := validateClaudeFinalization(candidate, finalized); err != nil {
 		t.Fatalf("empty reassessment list rejected: %v", err)
 	}
+	finalized.Findings[0].Kind = model.KindPreference
+	if err := validateClaudeFinalization(candidate, finalized); err == nil {
+		t.Fatal("accepted a changed kind")
+	}
+	finalized.Findings[0].Kind = model.KindUncertain
 	finalized.Findings[0].ChangeRelation = model.ChangeRegression
 	if err := validateClaudeFinalization(candidate, finalized); err == nil {
 		t.Fatal("accepted a changed attribution")
@@ -852,15 +857,19 @@ func TestFreshReportsRequireSchemaFields(t *testing.T) {
 			if got, err := read(strings.Replace(valid, `"reassessments":null,`, "", 1)); err == nil || !strings.Contains(err.Error(), "reassessments") || got.Verdict != "" {
 				t.Fatalf("missing reassessments: %+v, %v", got, err)
 			}
-			for _, replacement := range []string{
-				"", `"change_relation":null,`, `"change_relation":"",`,
-				`"CHANGE_RELATION":"regression",`,
-				`"change_relation":"pre_existing","CHANGE_RELATION":"regression",`,
-				`"change_relation":"pre_existing","change_relation":"regression",`,
+			for _, tc := range []struct{ key, original, override string }{
+				{"change_relation", "pre_existing", "regression"},
+				{"kind", "design_preference", "demonstrated_defect"},
 			} {
-				report := strings.Replace(valid, `"change_relation":"uncertain",`, replacement, 1)
-				if got, err := read(report); err == nil || !strings.Contains(err.Error(), "change_relation") || got.Verdict != "" {
-					t.Fatalf("invalid change_relation %q: %+v, %v", replacement, got, err)
+				field := fmt.Sprintf("%q:", tc.key)
+				first := field + fmt.Sprintf("%q,", tc.original)
+				alias := strings.ToUpper(field) + fmt.Sprintf("%q,", tc.override)
+				duplicate := field + fmt.Sprintf("%q,", tc.override)
+				for _, replacement := range []string{"", field + `null,`, field + `"",`, alias, first + alias, first + duplicate} {
+					report := strings.Replace(valid, field+`"uncertain",`, replacement, 1)
+					if got, err := read(report); err == nil || !strings.Contains(err.Error(), tc.key) || got.Verdict != "" {
+						t.Fatalf("invalid %s %q: %+v, %v", tc.key, replacement, got, err)
+					}
 				}
 			}
 		})
@@ -1067,6 +1076,7 @@ func TestReadClaudeErrorEnvelopeRetainsStructuredReport(t *testing.T) {
       "id": "leak",
       "severity": "minor",
       "change_relation": "uncertain",
+      "kind": "uncertain",
       "confidence": 0.9,
       "file": "app.go",
       "line": 12,

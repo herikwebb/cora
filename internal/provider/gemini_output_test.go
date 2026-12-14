@@ -10,7 +10,7 @@ import (
 )
 
 const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reassessments":null,"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
-const geminiValidFinding = `{"id":"F1","severity":"minor","confidence":0.8,"change_relation":"uncertain","file":"main.go","line":3,"claim":"An edge case fails.","evidence":"The branch skips the guard.","suggested_fix":"Check the guard.","disposition":null,"reachability":null}`
+const geminiValidFinding = `{"id":"F1","severity":"minor","confidence":0.8,"change_relation":"uncertain","kind":"uncertain","file":"main.go","line":3,"claim":"An edge case fails.","evidence":"The branch skips the guard.","suggested_fix":"Check the guard.","disposition":null,"reachability":null}`
 
 func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
 	plain, err := parseGeminiReportText(geminiValidReport)
@@ -258,5 +258,27 @@ func TestGeminiChangeRelation(t *testing.T) {
 		if err != nil || len(report.Findings) != 1 || report.Findings[0].ChangeRelation != relation {
 			t.Fatalf("relation %q: got %+v, %v", relation, report.Findings, err)
 		}
+	}
+}
+
+func TestGeminiFindingKind(t *testing.T) {
+	for _, kind := range []string{"demonstrated_defect", "design_preference", "uncertain", "unrecognized", ""} {
+		finding := strings.Replace(geminiValidFinding, `"kind":"uncertain"`, `"kind":"`+kind+`"`, 1)
+		input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+finding+`]`, 1)
+		report, err := parseGeminiReportText(input)
+		if kind == "unrecognized" || kind == "" {
+			if err == nil {
+				t.Fatal("accepted invalid finding kind")
+			}
+			continue
+		}
+		if err != nil || len(report.Findings) != 1 || report.Findings[0].Kind != kind {
+			t.Fatalf("kind %q: got %+v, %v", kind, report.Findings, err)
+		}
+	}
+	legacy := strings.Replace(geminiValidFinding, `,"kind":"uncertain"`, "", 1)
+	input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+legacy+`]`, 1)
+	if _, err := parseGeminiReportText(input); err == nil {
+		t.Fatal("accepted a missing kind in a fresh response")
 	}
 }
