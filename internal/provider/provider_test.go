@@ -300,7 +300,7 @@ func TestClaudeReviewPreservesQuotaResetOnIncompleteOutput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
-			command := filepath.Join(work, "claude")
+			command := filepath.Join(t.TempDir(), "claude")
 			script := `#!/bin/sh
 case "$1" in
   --version) echo test; exit 0 ;;
