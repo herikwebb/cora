@@ -299,3 +299,43 @@ func TestProviderRejectsExternalWrappersUsingCheckoutInterpreters(t *testing.T) 
 		t.Fatal("executed the checkout interpreter")
 	}
 }
+
+func TestProviderRejectsNestedEnvAndUnsafeFallbacks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	root, bin, fallback := t.TempDir(), t.TempDir(), t.TempDir()
+	marker := filepath.Join(bin, "ran")
+	write := func(path, script string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(script), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := filepath.Join(root, "node")
+	write(node, "#!/bin/sh\necho ran > '"+marker+"'\nexit 7\n", 0o700)
+	if err := os.Symlink(node, filepath.Join(fallback, "node")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/env", filepath.Join(bin, "env")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{bin, fallback}, string(os.PathListSeparator)))
+	cfg := config.Reviewer{Command: filepath.Join(bin, "wrapper")}
+	write(cfg.Command, "#!/usr/bin/env -S env node\n", 0o700)
+	if _, err := Preflight(t.Context(), root, "codex", cfg, false); err == nil || !strings.Contains(err.Error(), "nested env") {
+		t.Fatalf("accepted nested env: %v", err)
+	}
+	write(cfg.Command, "#!/usr/bin/env node\n", 0o700)
+	blocked := filepath.Join(bin, "blocked")
+	write(blocked, "#!/bin/sh\n", 0o600)
+	for _, interpreter := range []string{blocked, "/bin/sh"} {
+		write(filepath.Join(bin, "node"), "#!"+interpreter+"\necho ran > '"+marker+"'\n", 0o700)
+		if _, err := Preflight(t.Context(), root, "codex", cfg, false); err == nil {
+			t.Fatalf("accepted unverified fallback after %s", interpreter)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed an interpreter before checking all fallback paths")
+	}
+}
