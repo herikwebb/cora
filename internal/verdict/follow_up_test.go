@@ -73,6 +73,29 @@ func TestFollowUpReservesExplicitLinksBeforeMatchingMovedClaims(t *testing.T) {
 	}
 }
 
+func TestFollowUpExplicitLinkWinsOverReusedLocation(t *testing.T) {
+	a := model.Finding{ID: "F1", File: "app.go", Line: 10, Claim: "Missing timeout", Severity: "minor"}
+	b := a
+	b.ID, b.Line = "F2", 100
+	old := consolidateFindings([]findingWithReviewer{{"codex", a}, {"codex", b}})
+	if len(old) != 2 {
+		t.Fatalf("expected two separate findings: %+v", old)
+	}
+	b.ID, b.Line = old[1].ID, 10
+	current := consolidateFindings([]findingWithReviewer{{"codex", b}})
+	reviewer := completedReview("codex", "approve")
+	reviewer.Report.Findings = []model.Finding{b}
+	reviewer.Report.Reassessments = []model.Reassessment{
+		{FindingID: old[0].ID, Status: "resolved", Evidence: "First timeout fixed"},
+		{FindingID: old[1].ID, Status: "unresolved", Evidence: "Second timeout still missing"},
+	}
+	report := CompareFollowUp(&model.FollowUpContext{Findings: old}, current, []model.ReviewerResult{reviewer})
+	if current[0].ID != old[0].ID || len(report.Resolved) != 1 || report.Resolved[0].Previous.ID != old[0].ID ||
+		len(report.Unresolved) != 1 || report.Unresolved[0].Previous.ID != old[1].ID || len(report.New) != 0 {
+		t.Fatalf("location collision: %+v", report)
+	}
+}
+
 func TestFollowUpLinksEveryCurrentLocationOfAcceptedDesign(t *testing.T) {
 	prior := &model.FollowUpContext{Findings: []model.ConsolidatedFinding{{ID: "old"}}, AcceptedDesigns: []model.DesignDecision{{FindingID: "old"}}}
 	current := []model.ConsolidatedFinding{

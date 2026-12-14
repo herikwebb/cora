@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1029,6 +1030,7 @@ func allChecksPassed(checks []model.CheckResult) bool {
 // unusable rather than allowing approval evidence to cross diff boundaries.
 func (s Store) ExactDiffReviewerLineage(run Run, target model.Target, repositoryIdentity string) (ReviewerLineage, error) {
 	seenRuns := make(map[string]bool)
+	var followUp *model.FollowUpContext
 	ordinary := newReviewerLineageAccumulator()
 	security := newReviewerLineageAccumulator()
 	for run.ID != "" {
@@ -1040,12 +1042,19 @@ func (s Store) ExactDiffReviewerLineage(run Run, target model.Target, repository
 		if err != nil {
 			return ReviewerLineage{}, fmt.Errorf("load retry lineage manifest %s: %w", run.ID, err)
 		}
+		if len(seenRuns) == 1 {
+			followUp = manifest.FollowUp
+		} else if !reflect.DeepEqual(followUp, manifest.FollowUp) {
+			return ReviewerLineage{}, fmt.Errorf("retry lineage run %s has a different follow-up context", run.ID)
+		}
 		// Validate every hashed decision, even if its manifest lost the
 		// follow-up field. Older ordinary runs may lack artifact hashes.
 		if IsWebEvidenceRun(run) || manifest.WebEvidence != nil || manifest.FollowUp != nil || manifest.DecisionHash != "" {
 			if err := s.ValidateReviewArtifacts(run, manifest); err != nil {
 				return ReviewerLineage{}, fmt.Errorf("validate retry lineage inputs %s: %w", run.ID, err)
 			}
+		} else if err := validateLegacyDecision(run); err != nil {
+			return ReviewerLineage{}, fmt.Errorf("validate legacy retry lineage inputs %s: %w", run.ID, err)
 		}
 		if !sameExactTarget(manifest.Target, target) {
 			return ReviewerLineage{}, fmt.Errorf("retry lineage run %s targets a different diff", run.ID)

@@ -1251,27 +1251,20 @@ func readClaudeOutput(path, fallbackModel string) (claudeOutput, error) {
 		var report model.ReviewReport
 		var reportErr error
 		if len(envelope.StructuredOutput) > 0 && string(envelope.StructuredOutput) != "null" {
-			reportErr = json.Unmarshal(envelope.StructuredOutput, &report)
+			report, reportErr = decodeFreshReport(envelope.StructuredOutput)
 		} else if strings.TrimSpace(envelope.Result) != "" {
-			reportErr = json.Unmarshal([]byte(envelope.Result), &report)
+			report, reportErr = decodeFreshReport([]byte(envelope.Result))
+		} else {
+			reportErr = errors.New("Claude result did not contain a structured report")
 		}
 		output := claudeOutput{Report: report, Telemetry: telemetry}
 		if envelope.IsError {
 			return output, errors.New(firstNonEmpty(strings.Join(envelope.Errors, "; "), envelope.Result, envelope.TerminalReason, envelope.Subtype, "Claude returned an error result"))
 		}
-		if reportErr != nil {
-			return output, reportErr
-		}
-		if len(envelope.StructuredOutput) == 0 && strings.TrimSpace(envelope.Result) == "" {
-			return output, errors.New("Claude result did not contain a structured report")
-		}
-		return output, nil
+		return output, reportErr
 	}
-	var report model.ReviewReport
-	if err := json.Unmarshal(contents, &report); err != nil {
-		return claudeOutput{Telemetry: telemetry}, err
-	}
-	return claudeOutput{Report: report, Telemetry: telemetry}, nil
+	report, err := decodeFreshReport(contents)
+	return claudeOutput{Report: report, Telemetry: telemetry}, err
 }
 
 func readCodexTelemetry(path, fallbackModel string) (reviewerTelemetry, error) {
@@ -1644,6 +1637,19 @@ func readReport(path string) (model.ReviewReport, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return model.ReviewReport{}, err
+	}
+	return decodeFreshReport(contents)
+}
+
+// Fresh responses must include the nullable key. Saved reports and recovery
+// checkpoints may predate it and use the ordinary model decoder.
+func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &fields); err != nil {
+		return model.ReviewReport{}, err
+	}
+	if _, ok := fields["reassessments"]; !ok {
+		return model.ReviewReport{}, errors.New("review report is missing reassessments")
 	}
 	var report model.ReviewReport
 	if err := json.Unmarshal(contents, &report); err != nil {
