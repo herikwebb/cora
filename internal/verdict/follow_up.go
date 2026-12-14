@@ -23,7 +23,7 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		Resolved:         []model.FindingComparison{}, Unresolved: []model.FindingComparison{},
 		Unverified: []model.FindingComparison{}, New: []model.ConsolidatedFinding{},
 	}
-	links, matched := matchFollowUp(prior.Findings, current)
+	links, matched := matchFollowUp(prior.Findings, current, reviewers)
 	report.ComparisonIDs = comparisonIDs(prior, current, links)
 	for _, old := range prior.Findings {
 		assessments, allResolved := FollowUpAssessments(old.ID, reviewers)
@@ -173,14 +173,40 @@ func comparisonIDs(prior *model.FollowUpContext, current []model.ConsolidatedFin
 	return aliases
 }
 
+// SourceIDs on a carried finding also include historical reviewer IDs.
+// Reconstruct the current links before that merge, leaving consensus intact.
+func currentSourceIDs(current []model.ConsolidatedFinding, reviewers []model.ReviewerResult) map[string][]string {
+	if !slices.ContainsFunc(current, func(f model.ConsolidatedFinding) bool { return len(f.CarriedFromRunIDs) > 0 }) {
+		return nil
+	}
+	var findings []findingWithReviewer
+	for _, reviewer := range reviewers {
+		if reviewer.Report != nil {
+			for _, finding := range reviewer.Report.Findings {
+				findings = append(findings, findingWithReviewer{reviewer.Reviewer, finding})
+			}
+		}
+	}
+	ids := make(map[string][]string)
+	for _, finding := range consolidateFindings(findings) {
+		ids[finding.ID] = finding.SourceIDs
+	}
+	return ids
+}
+
 // Link every explicit reference before trying to infer line moves. Different
 // reviewers may trace a single old issue to separate locations in this run.
-func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]string, map[string]bool) {
+func matchFollowUp(previous, current []model.ConsolidatedFinding, reviewers []model.ReviewerResult) (map[string][]string, map[string]bool) {
 	links := make(map[string][]string)
 	matched := make(map[string]bool)
+	fresh := currentSourceIDs(current, reviewers)
 	for _, f := range current {
+		sources := f.SourceIDs
+		if len(f.CarriedFromRunIDs) > 0 {
+			sources = fresh[f.ID]
+		}
 		for _, old := range previous {
-			if slices.Contains(f.SourceIDs, old.ID) {
+			if slices.Contains(sources, old.ID) {
 				links[old.ID] = append(links[old.ID], f.ID)
 				matched[f.ID] = true
 			}

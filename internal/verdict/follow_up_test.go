@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/herikwebb/cora/internal/model"
@@ -111,6 +112,32 @@ func TestFollowUpExplicitLinkWinsOverReusedLocation(t *testing.T) {
 	if current[0].ID != old[0].ID || len(report.Resolved) != 1 || report.Resolved[0].Previous.ID != old[0].ID ||
 		len(report.Unresolved) != 1 || report.Unresolved[0].Previous.ID != old[1].ID || len(report.New) != 0 {
 		t.Fatalf("location collision: %+v", report)
+	}
+}
+
+func TestFollowUpRevisitingPatchDoesNotReuseCarriedSourceLinks(t *testing.T) {
+	read := model.Finding{ID: "read", File: "app.go", Line: 10, Claim: "Missing timeout", Severity: "minor"}
+	write := read
+	write.ID, write.Line = "write", 100
+	prior := consolidateFindings([]findingWithReviewer{{"codex", read}, {"codex", write}})
+	// The earlier patch moved the write timeout off line 10. A subsequent
+	// patch introduced a distinct read timeout at that location.
+	carried := prior[1]
+	carried.CarriedFromRunIDs = []string{"earlier-patch"}
+	carried.SourceIDs = []string{prior[0].ID}
+	write.ID = prior[1].ID
+	reviewer := completedReview("codex", "approve")
+	reviewer.Report.Findings = []model.Finding{write}
+	reviewer.Report.Reassessments = []model.Reassessment{
+		{FindingID: prior[0].ID, Status: "resolved", Evidence: "Read timeout not present on this patch"},
+		{FindingID: prior[1].ID, Status: "unresolved", Evidence: "Write is still unbounded"},
+	}
+	current := mergeCarriedFindings(consolidateFindings([]findingWithReviewer{{"codex", write}}), []model.ConsolidatedFinding{carried})
+	report := CompareFollowUp(&model.FollowUpContext{Findings: prior}, current, []model.ReviewerResult{reviewer})
+	if len(current) != 1 || !slices.Contains(current[0].SourceIDs, prior[0].ID) || !slices.Contains(current[0].SourceIDs, prior[1].ID) ||
+		len(report.Resolved) != 1 || report.Resolved[0].Previous.ID != prior[0].ID ||
+		len(report.Unresolved) != 1 || report.Unresolved[0].Previous.ID != prior[1].ID {
+		t.Fatalf("carried links replaced current evidence: %+v, %+v", report, current)
 	}
 }
 
