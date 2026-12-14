@@ -395,21 +395,23 @@ func TestClaudeFinalizationMustPreserveCompleteRequestChangesEvidence(t *testing
 	}
 }
 
-func TestClaudeFinalizationPreservesCheckpointClassifications(t *testing.T) {
+func TestClaudeFinalizationAcceptsLegacyCheckpointEcho(t *testing.T) {
 	candidate := model.ReviewReport{Findings: []model.Finding{{ID: "legacy"}}}
-	contents, err := json.Marshal(candidate)
+	prompt, err := claudeFinalizationPrompt(candidate, "turn limit")
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, contents, _ := strings.Cut(prompt, "Inspection evidence:\n")
 	var finalized model.ReviewReport
-	if err := json.Unmarshal(contents, &finalized); err != nil {
+	if err := json.Unmarshal([]byte(contents), &finalized); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateClaudeFinalization(candidate, finalized); err != nil {
-		t.Fatalf("exact checkpoint serialization rejected: %v", err)
+	if err := validateClaudeFinalization(candidate, finalized); err != nil || candidate.Findings[0].ChangeRelation != "" || candidate.Findings[0].Kind != "" {
+		t.Fatalf("checkpoint echo changed or rejected: %+v, %v", candidate, err)
 	}
-	if candidate.Findings[0].Kind != "" || candidate.Findings[0].ChangeRelation != "" {
-		t.Fatal("comparison mutated checkpoint")
+	finalized.Reassessments = []model.Reassessment{}
+	if err := validateClaudeFinalization(candidate, finalized); err != nil {
+		t.Fatalf("empty reassessment list rejected: %v", err)
 	}
 	finalized.Findings[0].Kind = model.KindPreference
 	if err := validateClaudeFinalization(candidate, finalized); err == nil {
@@ -418,7 +420,7 @@ func TestClaudeFinalizationPreservesCheckpointClassifications(t *testing.T) {
 	finalized.Findings[0].Kind = model.KindUncertain
 	finalized.Findings[0].ChangeRelation = model.ChangeRegression
 	if err := validateClaudeFinalization(candidate, finalized); err == nil {
-		t.Fatal("accepted a changed relation")
+		t.Fatal("accepted a changed attribution")
 	}
 }
 

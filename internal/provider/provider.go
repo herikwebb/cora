@@ -734,6 +734,9 @@ func validateClaudeFinalization(candidate, finalized model.ReviewReport) error {
 	// Finding.MarshalJSON supplies "uncertain" for missing checkpoint labels.
 	// Compare those same defaults without changing the original evidence.
 	normalized := func(report model.ReviewReport) model.ReviewReport {
+		if len(report.Reassessments) == 0 {
+			report.Reassessments = nil
+		}
 		report.Findings = slices.Clone(report.Findings)
 		for i := range report.Findings {
 			f := &report.Findings[i]
@@ -1672,11 +1675,7 @@ func validateReport(report model.ReviewReport) error {
 		}
 		seen[item.FindingID] = true
 		switch item.Status {
-		case "resolved", "uncertain":
-		case "unresolved":
-			if !slices.ContainsFunc(report.Findings, func(f model.Finding) bool { return f.ID == item.FindingID }) {
-				return fmt.Errorf("unresolved reassessment %q requires a current finding with the same ID", item.FindingID)
-			}
+		case "resolved", "uncertain", "unresolved":
 		default:
 			return fmt.Errorf("reassessment %d has invalid status %q", i, item.Status)
 		}

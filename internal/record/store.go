@@ -1040,7 +1040,9 @@ func (s Store) ExactDiffReviewerLineage(run Run, target model.Target, repository
 		if err != nil {
 			return ReviewerLineage{}, fmt.Errorf("load retry lineage manifest %s: %w", run.ID, err)
 		}
-		if IsWebEvidenceRun(run) || manifest.WebEvidence != nil {
+		// Validate every hashed decision, even if its manifest lost the
+		// follow-up field. Older ordinary runs may lack artifact hashes.
+		if IsWebEvidenceRun(run) || manifest.WebEvidence != nil || manifest.FollowUp != nil || manifest.DecisionHash != "" {
 			if err := s.ValidateReviewArtifacts(run, manifest); err != nil {
 				return ReviewerLineage{}, fmt.Errorf("validate retry lineage inputs %s: %w", run.ID, err)
 			}

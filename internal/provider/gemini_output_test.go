@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
-const geminiValidFinding = `{"id":"F1","severity":"minor","confidence":0.8,"file":"main.go","line":3,"claim":"An edge case fails.","evidence":"The branch skips the guard.","suggested_fix":"Check the guard.","disposition":null,"reachability":null}`
+const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reassessments":null,"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
+const geminiValidFinding = `{"id":"F1","severity":"minor","confidence":0.8,"change_relation":"uncertain","kind":"uncertain","file":"main.go","line":3,"claim":"An edge case fails.","evidence":"The branch skips the guard.","suggested_fix":"Check the guard.","disposition":null,"reachability":null}`
 
 func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
 	plain, err := parseGeminiReportText(geminiValidReport)
@@ -32,15 +32,19 @@ func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
 
 func TestReassessmentValidation(t *testing.T) {
 	with := func(items string) string {
-		return strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[],"reassessments":`+items, 1)
+		return strings.Replace(geminiValidReport, `"reassessments":null`, `"reassessments":`+items, 1)
 	}
 	item := `{"finding_id":"old","status":"resolved","evidence":"Default added"}`
 	if report, err := parseGeminiReportText(with("[" + item + "]")); err != nil || len(report.Reassessments) != 1 {
 		t.Fatalf("report = %#v, %v", report, err)
 	}
+	mismatched := with("[" + strings.Replace(item, "resolved", "unresolved", 1) + "]")
+	mismatched = strings.Replace(mismatched, `"findings":[]`, `"findings":[`+geminiValidFinding+`]`, 1)
+	if report, err := parseGeminiReportText(mismatched); err != nil || len(report.Findings) != 1 || report.Findings[0].ID != "F1" {
+		t.Fatalf("lost current finding with a local ID: %#v, %v", report, err)
+	}
 	for _, items := range []string{
 		"[" + item + "," + item + "]",
-		"[" + strings.Replace(item, "resolved", "unresolved", 1) + "]",
 		"[" + strings.Replace(item, "resolved", "accepted", 1) + "]",
 		"[" + strings.Replace(item, "Default added", "", 1) + "]",
 		`[{"finding_id":"old","status":"resolved"}]`,
@@ -79,35 +83,36 @@ func TestParseGeminiReportTextRejectsSchemaViolations(t *testing.T) {
 	reachability := `{"status":"not_applicable","trigger":"","path":[],"impact":"","preconditions":[]}`
 	withReachability := strings.Replace(withFinding, `"reachability":null`, `"reachability":`+reachability, 1)
 	tests := map[string]string{
-		"unknown field":          strings.Replace(geminiValidReport, `"summary":`, `"extra":false,"summary":`, 1),
-		"duplicate field":        strings.Replace(geminiValidReport, `"verdict":`, `"verdict":"abstain","verdict":`, 1),
-		"null boolean":           strings.Replace(geminiValidReport, `"context_complete":true`, `"context_complete":null`, 1),
-		"null summary":           strings.Replace(geminiValidReport, `"summary":"Reviewed the change."`, `"summary":null`, 1),
-		"wrong boolean type":     strings.Replace(geminiValidReport, `"context_complete":true`, `"context_complete":"true"`, 1),
-		"null findings":          strings.Replace(geminiValidReport, `"findings":[]`, `"findings":null`, 1),
-		"null array element":     strings.Replace(geminiValidReport, `["main.go"]`, `[null]`, 1),
-		"nonarray findings":      strings.Replace(geminiValidReport, `"findings":[]`, `"findings":{}`, 1),
-		"null finding":           strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[null]`, 1),
-		"missing nullable field": strings.Replace(withFinding, `,"disposition":null`, "", 1),
-		"empty disposition":      strings.Replace(withFinding, `"disposition":null`, `"disposition":""`, 1),
-		"bad disposition":        strings.Replace(withFinding, `"disposition":null`, `"disposition":"ignored"`, 1),
-		"negative line":          strings.Replace(withFinding, `"line":3`, `"line":-1`, 1),
-		"fractional line":        strings.Replace(withFinding, `"line":3`, `"line":1.5`, 1),
-		"null required finding":  strings.Replace(withFinding, `"file":"main.go"`, `"file":null`, 1),
-		"missing reachability":   strings.Replace(withReachability, `,"preconditions":[]`, "", 1),
-		"null reachability path": strings.Replace(withReachability, `"path":[]`, `"path":null`, 1),
-		"null path element":      strings.Replace(withReachability, `"path":[]`, `"path":[null]`, 1),
-		"unknown reachability":   strings.Replace(withReachability, `"trigger":""`, `"trigger":"","extra":1`, 1),
-		"major lacks proof":      strings.Replace(withFinding, `"severity":"minor"`, `"severity":"major"`, 1),
-		"bad confidence":         strings.Replace(withFinding, `"confidence":0.8`, `"confidence":1.1`, 1),
-		"invalid verdict":        strings.Replace(geminiValidReport, `"approve"`, `"approved"`, 1),
-		"wrong schema":           strings.Replace(geminiValidReport, `"schema_version":"1"`, `"schema_version":"2"`, 1),
-		"prose prefix":           "Review complete:\n" + geminiValidReport,
-		"prose suffix":           geminiValidReport + "\nDone.",
-		"multiple reports":       geminiValidReport + "\n" + geminiValidReport,
-		"wrong fence language":   "```text\n" + geminiValidReport + "\n```",
-		"untyped fence":          "```\n" + geminiValidReport + "\n```",
-		"fence with prose":       "```json\n" + geminiValidReport + "\n```\nDone.",
+		"unknown field":           strings.Replace(geminiValidReport, `"summary":`, `"extra":false,"summary":`, 1),
+		"duplicate field":         strings.Replace(geminiValidReport, `"verdict":`, `"verdict":"abstain","verdict":`, 1),
+		"null boolean":            strings.Replace(geminiValidReport, `"context_complete":true`, `"context_complete":null`, 1),
+		"null summary":            strings.Replace(geminiValidReport, `"summary":"Reviewed the change."`, `"summary":null`, 1),
+		"wrong boolean type":      strings.Replace(geminiValidReport, `"context_complete":true`, `"context_complete":"true"`, 1),
+		"null findings":           strings.Replace(geminiValidReport, `"findings":[]`, `"findings":null`, 1),
+		"null array element":      strings.Replace(geminiValidReport, `["main.go"]`, `[null]`, 1),
+		"nonarray findings":       strings.Replace(geminiValidReport, `"findings":[]`, `"findings":{}`, 1),
+		"null finding":            strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[null]`, 1),
+		"missing nullable field":  strings.Replace(withFinding, `,"disposition":null`, "", 1),
+		"missing change relation": strings.Replace(withFinding, `,"change_relation":"uncertain"`, "", 1),
+		"empty disposition":       strings.Replace(withFinding, `"disposition":null`, `"disposition":""`, 1),
+		"bad disposition":         strings.Replace(withFinding, `"disposition":null`, `"disposition":"ignored"`, 1),
+		"negative line":           strings.Replace(withFinding, `"line":3`, `"line":-1`, 1),
+		"fractional line":         strings.Replace(withFinding, `"line":3`, `"line":1.5`, 1),
+		"null required finding":   strings.Replace(withFinding, `"file":"main.go"`, `"file":null`, 1),
+		"missing reachability":    strings.Replace(withReachability, `,"preconditions":[]`, "", 1),
+		"null reachability path":  strings.Replace(withReachability, `"path":[]`, `"path":null`, 1),
+		"null path element":       strings.Replace(withReachability, `"path":[]`, `"path":[null]`, 1),
+		"unknown reachability":    strings.Replace(withReachability, `"trigger":""`, `"trigger":"","extra":1`, 1),
+		"major lacks proof":       strings.Replace(withFinding, `"severity":"minor"`, `"severity":"major"`, 1),
+		"bad confidence":          strings.Replace(withFinding, `"confidence":0.8`, `"confidence":1.1`, 1),
+		"invalid verdict":         strings.Replace(geminiValidReport, `"approve"`, `"approved"`, 1),
+		"wrong schema":            strings.Replace(geminiValidReport, `"schema_version":"1"`, `"schema_version":"2"`, 1),
+		"prose prefix":            "Review complete:\n" + geminiValidReport,
+		"prose suffix":            geminiValidReport + "\nDone.",
+		"multiple reports":        geminiValidReport + "\n" + geminiValidReport,
+		"wrong fence language":    "```text\n" + geminiValidReport + "\n```",
+		"untyped fence":           "```\n" + geminiValidReport + "\n```",
+		"fence with prose":        "```json\n" + geminiValidReport + "\n```\nDone.",
 	}
 	for name, contents := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -240,11 +245,11 @@ func writeGeminiOutput(t *testing.T, envelope map[string]any) string {
 }
 
 func TestGeminiChangeRelation(t *testing.T) {
-	for _, relation := range []string{"regression", "pre_existing", "uncertain", "unrecognized"} {
-		finding := strings.Replace(geminiValidFinding, `"id":`, `"change_relation":"`+relation+`","id":`, 1)
+	for _, relation := range []string{"regression", "pre_existing", "uncertain", "unrecognized", ""} {
+		finding := strings.Replace(geminiValidFinding, `"change_relation":"uncertain"`, `"change_relation":"`+relation+`"`, 1)
 		input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+finding+`]`, 1)
 		report, err := parseGeminiReportText(input)
-		if relation == "unrecognized" {
+		if relation == "unrecognized" || relation == "" {
 			if err == nil {
 				t.Fatal("accepted invalid change relation")
 			}
@@ -257,11 +262,11 @@ func TestGeminiChangeRelation(t *testing.T) {
 }
 
 func TestGeminiFindingKind(t *testing.T) {
-	for _, kind := range []string{"demonstrated_defect", "design_preference", "uncertain", "unrecognized"} {
-		finding := strings.Replace(geminiValidFinding, `"id":`, `"kind":"`+kind+`","id":`, 1)
+	for _, kind := range []string{"demonstrated_defect", "design_preference", "uncertain", "unrecognized", ""} {
+		finding := strings.Replace(geminiValidFinding, `"kind":"uncertain"`, `"kind":"`+kind+`"`, 1)
 		input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+finding+`]`, 1)
 		report, err := parseGeminiReportText(input)
-		if kind == "unrecognized" {
+		if kind == "unrecognized" || kind == "" {
 			if err == nil {
 				t.Fatal("accepted invalid finding kind")
 			}
@@ -270,5 +275,10 @@ func TestGeminiFindingKind(t *testing.T) {
 		if err != nil || len(report.Findings) != 1 || report.Findings[0].Kind != kind {
 			t.Fatalf("kind %q: got %+v, %v", kind, report.Findings, err)
 		}
+	}
+	legacy := strings.Replace(geminiValidFinding, `,"kind":"uncertain"`, "", 1)
+	input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+legacy+`]`, 1)
+	if _, err := parseGeminiReportText(input); err == nil {
+		t.Fatal("accepted a missing kind in a fresh response")
 	}
 }
