@@ -1715,10 +1715,22 @@ func findingSeverityLabel(severity string) string {
 	}
 }
 
+func changeRelationLabel(relation string) string {
+	switch relation {
+	case model.ChangeRegression:
+		return "regression"
+	case model.ChangePreExisting:
+		return "pre-existing"
+	default:
+		return "uncertain"
+	}
+}
+
 func printReviewerFindings(writer io.Writer, findings []model.Finding) {
 	for _, finding := range findings {
 		fmt.Fprintf(writer, "  [Severity: %s] %s:%d %s\n", findingSeverityLabel(finding.Severity), finding.File, finding.Line, finding.Claim)
 		fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
+		fmt.Fprintf(writer, "    Relation to change: %s\n", changeRelationLabel(finding.ChangeRelation))
 		fmt.Fprintf(writer, "    Evidence: %s\n", finding.Evidence)
 		fmt.Fprintf(writer, "    Suggested fix: %s\n", finding.SuggestedFix)
 	}
@@ -1737,6 +1749,7 @@ func printConsolidatedDetails(writer io.Writer, decision model.Decision) {
 				fmt.Fprintf(writer, "    Finding ID: %s\n", finding.ID)
 			}
 			fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
+			fmt.Fprintf(writer, "    Relation to change: %s\n", changeRelationLabel(finding.ChangeRelation))
 			if len(finding.CarriedFromRunIDs) > 0 {
 				fmt.Fprintf(writer, "    Carried from runs: %s\n", strings.Join(finding.CarriedFromRunIDs, ", "))
 			}
@@ -1758,6 +1771,7 @@ func printConsolidatedDetails(writer io.Writer, decision model.Decision) {
 		for _, finding := range decision.RejectedFindings {
 			fmt.Fprintf(writer, "  [Original severity: %s] %s:%d %s\n", findingSeverityLabel(finding.OriginalSeverity), finding.File, finding.Line, finding.Claim)
 			fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
+			fmt.Fprintf(writer, "    Relation to change: %s\n", changeRelationLabel(finding.ChangeRelation))
 			if len(finding.CarriedFromRunIDs) > 0 {
 				fmt.Fprintf(writer, "    Carried from runs: %s\n", strings.Join(finding.CarriedFromRunIDs, ", "))
 			}
@@ -2025,6 +2039,14 @@ func printDecision(decision model.Decision) {
 		fmt.Printf("%-8s %s\n", "check:"+name, decision.Checks[name])
 	}
 	fmt.Printf("Findings: %s\n", formatDecisionFindingSummary(decision))
+	if len(decision.Findings) > 0 {
+		counts := make(map[string]int)
+		for _, f := range decision.Findings {
+			counts[changeRelationLabel(f.ChangeRelation)]++
+		}
+		fmt.Printf("Relation to change: regressions=%d, pre-existing=%d, uncertain=%d\n",
+			counts["regression"], counts["pre-existing"], counts["uncertain"])
+	}
 	printFollowUp(os.Stdout, decision.FollowUp)
 	if !usageEmpty(decision.IncrementalUsage) || !usageEmpty(decision.CumulativeUsage) {
 		fmt.Printf("Usage this run: %s\n", formatUsage(decision.IncrementalUsage))

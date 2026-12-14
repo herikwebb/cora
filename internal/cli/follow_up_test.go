@@ -150,3 +150,22 @@ func TestFollowUpCarriesUnverifiedAndAcceptedDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestNewFollowUpFindingsAreGroupedByCause(t *testing.T) {
+	var out bytes.Buffer
+	report := &model.FollowUpReport{New: []model.ConsolidatedFinding{
+		{ID: "new", ChangeRelation: model.ChangeRegression},
+		{ID: "old", ChangeRelation: model.ChangePreExisting},
+		{ID: "legacy"},
+	}}
+	printFollowUp(&out, report)
+	for _, want := range []string{
+		"Newly reported regressions (1)\n    new",
+		"Newly discovered pre-existing issues (1)\n    old",
+		"New findings with uncertain origin (1)\n    legacy",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("wanted %q in %s", want, out.String())
+		}
+	}
+}

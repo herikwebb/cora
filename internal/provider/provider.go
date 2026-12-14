@@ -1675,6 +1675,12 @@ func validateReport(report model.ReviewReport) error {
 		default:
 			return fmt.Errorf("finding %d has invalid severity %q", i, finding.Severity)
 		}
+		switch finding.ChangeRelation {
+		case "", model.ChangeRegression, model.ChangePreExisting, model.ChangeUncertain:
+			// Reports created before change attribution have no classification.
+		default:
+			return fmt.Errorf("finding %d has invalid change relation %q", i, finding.ChangeRelation)
+		}
 		if finding.Confidence < 0 || finding.Confidence > 1 {
 			return fmt.Errorf("finding %d has invalid confidence", i)
 		}

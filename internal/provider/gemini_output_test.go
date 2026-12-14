@@ -238,3 +238,20 @@ func writeGeminiOutput(t *testing.T, envelope map[string]any) string {
 	}
 	return path
 }
+
+func TestGeminiChangeRelation(t *testing.T) {
+	for _, relation := range []string{"regression", "pre_existing", "uncertain", "unrecognized"} {
+		finding := strings.Replace(geminiValidFinding, `"id":`, `"change_relation":"`+relation+`","id":`, 1)
+		input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+finding+`]`, 1)
+		report, err := parseGeminiReportText(input)
+		if relation == "unrecognized" {
+			if err == nil {
+				t.Fatal("accepted invalid change relation")
+			}
+			continue
+		}
+		if err != nil || len(report.Findings) != 1 || report.Findings[0].ChangeRelation != relation {
+			t.Fatalf("relation %q: got %+v, %v", relation, report.Findings, err)
+		}
+	}
+}

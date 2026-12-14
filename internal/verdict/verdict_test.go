@@ -590,3 +590,27 @@ func blockingFinding(id string) model.Finding {
 func finalTarget() model.Target {
 	return model.Target{BaseSHA: "base", HeadSHA: "head", DiffHash: "diff", Finalizable: true}
 }
+
+func TestChangeRelationNeedsAgreementAndPreservesApprovalPolicy(t *testing.T) {
+	for _, tc := range []struct{ first, second, want string }{
+		{"regression", "regression", "regression"},
+		{"pre_existing", "pre_existing", "pre_existing"},
+		{"regression", "pre_existing", "uncertain"},
+		{"uncertain", "regression", "uncertain"},
+		{"", "", "uncertain"},
+	} {
+		first, second := completedReview("codex", "approve"), completedReview("claude", "approve")
+		a, b := blockingFinding("A"), blockingFinding("B")
+		a.ChangeRelation, b.ChangeRelation = tc.first, tc.second
+		a.Confidence, b.Confidence = .99, .55
+		first.Report.Findings, second.Report.Findings = []model.Finding{a}, []model.Finding{b}
+		decision := Evaluate("run", finalTarget(), []model.ReviewerResult{first, second}, nil, []string{"blocker", "major"}, 2, time.Now())
+		if decision.State != model.StateChangesRequested || len(decision.Findings) != 1 || decision.Findings[0].ChangeRelation != tc.want {
+			t.Fatalf("%+v: got %+v", tc, decision)
+		}
+		carried := mergeCarriedFindings(consolidateFindings([]findingWithReviewer{{"codex", a}}), consolidateFindings([]findingWithReviewer{{"claude", b}}))
+		if len(carried) != 1 || carried[0].ChangeRelation != tc.want {
+			t.Fatalf("%+v: carried = %+v", tc, carried)
+		}
+	}
+}

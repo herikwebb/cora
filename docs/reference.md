@@ -136,6 +136,19 @@ An approval with minor or note findings displays as
 `APPROVED WITH NON-BLOCKING FINDINGS`. Its machine state remains `approved`
 and its exit code remains `0`.
 
+### Relationship to the change
+
+Each reviewer compares the same behavior at the base revision and in the
+reviewed snapshot. `change_relation` is `regression` for a new, newly reachable
+or worsened issue, `pre_existing` for one that reproduces independently of
+the patch, and `uncertain` when evidence is missing or reviewers disagree.
+Check the evidence in `cora show latest --verbose` for the comparison.
+
+A follow-up groups newly reported findings by this same field. A regression
+is relative to the current review base. The date it was first reported does
+not establish when it was introduced. These labels leave severity, approval
+rules and the original reviewer reports intact.
+
 ### Evidence and continuity
 
 Every initial blocker or major must demonstrate reachability: an external
