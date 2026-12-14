@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +44,7 @@ enabled = false
 	gitCLI(t, root, "switch", "-c", "feature")
 	commit("feature")
 	store := record.New(filepath.Join(root, ".git"))
-	invoke := func(report model.ReviewReport, args ...string) (model.Manifest, model.Decision) {
+	invoke := func(t *testing.T, report model.ReviewReport, args ...string) (model.Manifest, model.Decision) {
 		t.Helper()
 		contents, err := json.Marshal(report)
 		if err != nil {
@@ -65,7 +66,12 @@ cat > "$2" <<'REPORT'
 		}
 		cmd := newRootCommand()
 		cmd.SetArgs(append([]string{"-C", root}, args...))
-		if err := cmd.Execute(); err != nil {
+		err = cmd.Execute()
+		if slices.Contains(args, "--uncommitted") {
+			if err != (stateError{state: model.StateIncomplete}) {
+				t.Fatalf("advisory review error = %v", err)
+			}
+		} else if err != nil {
 			t.Fatal(err)
 		}
 		run, err := store.Resolve("latest")
@@ -92,14 +98,14 @@ cat > "$2" <<'REPORT'
 			{ID: "F2", File: "app.txt", Line: 12, Severity: "note", Claim: "Retain the old spelling", Evidence: "The external format changed"},
 		},
 	}
-	first, original := invoke(report, "review")
+	first, original := invoke(t, report, "review")
 	if len(original.Findings) != 2 || original.FollowUp != nil {
 		t.Fatalf("initial decision = %#v", original)
 	}
 	commit("fixed")
 	report.Findings = nil
 	report.Reassessments = []model.Reassessment{{FindingID: original.Findings[0].ID, Status: "resolved", Evidence: "A default now covers empty input"}}
-	next, decision := invoke(report, "review", "--follow-up", "latest", "--accept-design", original.Findings[1].ID+"=Preserve the new format")
+	next, decision := invoke(t, report, "review", "--follow-up", "latest", "--accept-design", original.Findings[1].ID+"=Preserve the new format")
 	if next.ParentRunID != "" || next.Target.DiffHash == first.Target.DiffHash || next.FollowUp == nil || next.FollowUp.RunID != first.RunID || len(next.CarriedFindings) != 0 || next.Reviewers[0].ReusedFromRunID != "" {
 		t.Fatalf("not a fresh review: %#v", next)
 	}
@@ -114,7 +120,7 @@ cat > "$2" <<'REPORT'
 			t.Fatalf("missing %q in %s", want, output.String())
 		}
 	}
-	child, retried := invoke(report, "retry", next.RunID, "--reviewer", "codex")
+	child, retried := invoke(t, report, "retry", next.RunID, "--reviewer", "codex")
 	if child.ParentRunID != next.RunID || !reflect.DeepEqual(child.FollowUp, next.FollowUp) || !reflect.DeepEqual(retried.FollowUp, comparison) {
 		t.Fatalf("retry lost comparison with %s: %#v", first.RunID, retried.FollowUp)
 	}
@@ -142,6 +148,15 @@ cat > "$2" <<'REPORT'
 	if _, err := loadFollowUp(store, first.RunID, "another-repo", nil); err == nil {
 		t.Fatal("accepted an unrelated repository")
 	}
+	t.Run("uncommitted", func(t *testing.T) {
+		writeCLIFile(t, filepath.Join(root, "app.txt"), "working fix")
+		writeCLIFile(t, filepath.Join(root, "new.txt"), "new file")
+		manifest, advisory := invoke(t, report, "review", "--uncommitted", "--follow-up", first.RunID, "--accept-design", original.Findings[1].ID+"=Preserve the new format")
+		if manifest.Target.Mode != "uncommitted" || manifest.Target.Finalizable || advisory.State != model.StateIncomplete ||
+			!strings.Contains(advisory.Reason, "advisory") || !reflect.DeepEqual(advisory.FollowUp, comparison) {
+			t.Fatalf("uncommitted follow-up = %+v", advisory)
+		}
+	})
 	writeCLIFile(t, filepath.Join(original.RecordPath, "target.diff"), "corrupt")
 	if _, err := loadFollowUp(store, first.RunID, first.RepositoryIdentity, nil); err == nil || !strings.Contains(err.Error(), "target.diff") {
 		t.Fatalf("tampered patch error = %v", err)
