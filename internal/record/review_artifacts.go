@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
 	"path/filepath"
 
 	"github.com/herikwebb/cora/internal/model"
+	"github.com/herikwebb/cora/internal/verdict"
 	"github.com/herikwebb/cora/internal/webevidence"
 )
 
@@ -96,6 +99,10 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 		if err := validateDecisionBinding(run, manifest); err != nil {
 			return err
 		}
+	} else if !manifest.FinishedAt.IsZero() {
+		if err := validateLegacyDecision(run); err != nil {
+			return err
+		}
 	}
 
 	if _, err := webevidence.EffectiveReviewScope(manifest); err != nil {
@@ -179,6 +186,38 @@ func validateDecisionBinding(run Run, manifest model.Manifest) error {
 	if (manifest.FollowUp == nil) != (decision.FollowUp == nil) ||
 		(manifest.FollowUp != nil && (manifest.FollowUp.RunID == "" || manifest.FollowUp.RunID != decision.FollowUp.RunID)) {
 		return errors.New("recorded decision and manifest disagree on the follow-up source")
+	}
+	if comparison := decision.FollowUp; comparison != nil {
+		for _, group := range [][]model.FindingComparison{comparison.Resolved, comparison.Unresolved, comparison.Unverified} {
+			for _, entry := range group {
+				assessments, _ := verdict.FollowUpAssessments(entry.Previous.ID, manifest.Reviewers)
+				if !maps.Equal(assessments, entry.Assessments) {
+					return fmt.Errorf("recorded decision and manifest disagree on follow-up assessments for %s", entry.Previous.ID)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Ordinary legacy runs can lack a decision or its hash. A saved comparison
+// proves this is a newer record that must retain its context and hash.
+func validateLegacyDecision(run Run) error {
+	contents, err := readReviewArtifact(filepath.Join(run.Path, "decision.json"), maxRecordedDecisionBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var decision struct {
+		FollowUp *json.RawMessage `json:"follow_up"`
+	}
+	if err := json.Unmarshal(contents, &decision); err != nil {
+		return err
+	}
+	if decision.FollowUp != nil {
+		return errors.New("recorded follow-up is missing its context and decision hash")
 	}
 	return nil
 }
