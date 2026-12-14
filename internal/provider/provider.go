@@ -535,7 +535,7 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 	result.ExitCode = processResult.ExitCode
 	parsed, parseErr := readClaudeOutput(rawPath, result.Model)
 	applyTelemetry(&result, parsed.Telemetry)
-	inspectionError := claudeInspectionError(processResult, parseErr, parsed.Report, result.Reviewer, request.Target, rawPath, stderrPath)
+	inspectionError := claudeInspectionError(processResult, parseErr, parsed.Report, result.Reviewer, request.Target, stderrPath)
 	if inspectionError == nil {
 		report := parsed.Report
 		attachTarget(&report, result.Reviewer, request.Target)
@@ -591,7 +591,7 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 				}
 			}
 			if finalResult.Err != nil {
-				result.Error = "Claude finalization failed after the inspection reserve: " + claudeFailure(rawPath, stderrPath, finalResult.Err)
+				result.Error = "Claude finalization failed after the inspection reserve: " + claudeFailure(finalParseErr, stderrPath, finalResult.Err)
 			} else {
 				result.Error = "parse Claude reserved-turn finalization: " + finalParseErr.Error()
 			}
@@ -680,9 +680,9 @@ func claudeReviewArgs(cfg config.Reviewer, request Request, schema []byte, _ str
 	return args
 }
 
-func claudeInspectionError(processResult processx.Result, parseErr error, report model.ReviewReport, reviewer string, target model.Target, rawPath, stderrPath string) error {
+func claudeInspectionError(processResult processx.Result, parseErr error, report model.ReviewReport, reviewer string, target model.Target, stderrPath string) error {
 	if processResult.Err != nil {
-		return errors.New("Claude review failed: " + claudeFailure(rawPath, stderrPath, processResult.Err))
+		return errors.New("Claude review failed: " + claudeFailure(parseErr, stderrPath, processResult.Err))
 	}
 	if parseErr != nil {
 		return fmt.Errorf("parse Claude report: %w", parseErr)
@@ -1247,7 +1247,10 @@ func readClaudeOutput(path, fallbackModel string) (claudeOutput, error) {
 		Errors           []string        `json:"errors"`
 	}
 	telemetry := claudeTelemetry(contents, fallbackModel)
-	if err := json.Unmarshal(contents, &envelope); err == nil && (envelope.Type != "" || envelope.IsError || len(envelope.StructuredOutput) > 0 || envelope.Result != "") {
+	if err := json.Unmarshal(contents, &envelope); err != nil {
+		return claudeOutput{Telemetry: telemetry}, err
+	}
+	if envelope.Type != "" || envelope.IsError || len(envelope.StructuredOutput) > 0 || envelope.Result != "" {
 		var report model.ReviewReport
 		var reportErr error
 		if len(envelope.StructuredOutput) > 0 && string(envelope.StructuredOutput) != "null" {
@@ -1621,9 +1624,12 @@ func fileStem(name string) string {
 	return strings.Trim(stem.String(), "-")
 }
 
-func claudeFailure(rawPath, stderrPath string, processErr error) string {
-	if _, err := readClaudeReport(rawPath); err != nil && !errors.Is(err, os.ErrNotExist) && err.Error() != "unexpected end of JSON input" {
-		return err.Error()
+func claudeFailure(parseErr error, stderrPath string, processErr error) string {
+	// A failing CLI can leave stdout empty or truncated while reporting a
+	// quota reset on stderr. Preserve a complete error envelope when present.
+	var syntax *json.SyntaxError
+	if parseErr != nil && !errors.Is(parseErr, os.ErrNotExist) && !errors.As(parseErr, &syntax) {
+		return parseErr.Error()
 	}
 	return stderrFailure(stderrPath, processErr)
 }
