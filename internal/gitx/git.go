@@ -795,9 +795,21 @@ func gitCapture(ctx context.Context, dir string, input []byte, args ...string) (
 	return gitCaptureEnv(ctx, dir, nil, input, args...)
 }
 
+type executableKey struct{}
+
+// WithExecutable pins the Git binary for a diagnostic request, including
+// subsequent reads from a trusted revision. Other commands keep normal lookup.
+func WithExecutable(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, executableKey{}, path)
+}
+
 func gitCaptureEnv(ctx context.Context, dir string, environment []string, input []byte, args ...string) ([]byte, []byte, processx.Result) {
 	commandArgs := append([]string{"-C", dir}, args...)
-	return processx.CaptureInput(ctx, "git", dir, environment, input, commandArgs...)
+	command, _ := ctx.Value(executableKey{}).(string)
+	if command == "" {
+		command = "git"
+	}
+	return processx.CaptureInput(ctx, command, dir, environment, input, commandArgs...)
 }
 
 func firstGitError(stderr string, err error) string {

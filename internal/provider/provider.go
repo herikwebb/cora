@@ -117,19 +117,28 @@ func (c Codex) Name() string {
 }
 func (Codex) Provider() string { return "codex" }
 
+// No model call was made if setup fails, even if a version or login
+// subprocess ran. Keep usage totals complete across subsequent retries.
+func codexSetupUsage() model.Usage {
+	return model.Usage{
+		TurnsKnown: true, ThinkingTokensKnown: true, APIEquivalentCostKnown: true,
+		CostSource: "provider not invoked: Codex setup",
+	}
+}
+
 func (c Codex) Review(parent context.Context, request Request) model.ReviewerResult {
 	started := time.Now()
 	result := model.ReviewerResult{
 		Reviewer: c.Name(), Status: "incomplete", Tool: c.Config.Command, Attempt: normalizedAttempt(request.Attempt),
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
+		FailureKind:     "provider_setup", Usage: codexSetupUsage(),
 	}
-	env := reviewerEnvironment(request.RepoRoot, request.AllowAPIBilling, request.RuntimeDir)
+	env := reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, request.AllowAPIBilling, request.RuntimeDir)
 
 	status, err := checkCodex(parent, request.RepoRoot, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
-		result.FailureKind = "provider_setup"
 		result.Error = err.Error()
 		result.Duration = model.NewDuration(time.Since(started))
 		return result
@@ -170,6 +179,11 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 	cancelReview()
 	result.Duration = model.NewDuration(time.Since(started))
 	result.ExitCode = processResult.ExitCode
+	if !processResult.Started {
+		result.Error = "start Codex review: " + processResult.Err.Error()
+		return result
+	}
+	result.FailureKind, result.Usage = "", model.Usage{}
 	if telemetry, err := readCodexTelemetry(eventsPath, result.Model); err == nil {
 		applyTelemetry(&result, telemetry)
 	}
@@ -284,13 +298,13 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 	started := time.Now()
 	result := model.AutoFixAttempt{
 		Agent: "codex", Status: "incomplete", Tool: cfg.Command,
+		FailureKind: "provider_setup", Usage: codexSetupUsage(),
 		Model: cfg.Model, ModelSource: "configured", Effort: cfg.Effort,
 	}
-	env := reviewerEnvironment(request.RepoRoot, request.AllowAPIBilling, "")
+	env := reviewerEnvironment(reviewerRoots{request.RepoRoot}, request.AllowAPIBilling, "")
 	status, err := checkCodex(parent, request.RepoRoot, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
-		result.FailureKind = "provider_setup"
 		result.Error = err.Error()
 		result.ExecutionDuration = model.NewDuration(time.Since(started))
 		return result
@@ -299,7 +313,6 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 
 	lastMessagePath := filepath.Join(request.RecordDir, "agent.last.txt")
 	if err := preparePrivateFile(lastMessagePath); err != nil {
-		result.FailureKind = "provider_setup"
 		result.Error = "prepare coding-agent output: " + err.Error()
 		result.ExecutionDuration = model.NewDuration(time.Since(started))
 		return result
@@ -315,6 +328,11 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 	cancelFix()
 	result.ExecutionDuration = model.NewDuration(time.Since(started))
 	result.ExitCode = processResult.ExitCode
+	if !processResult.Started {
+		result.Error = "start Codex coding agent: " + processResult.Err.Error()
+		return result
+	}
+	result.FailureKind, result.Usage = "", model.Usage{}
 	if telemetry, telemetryErr := readCodexTelemetry(eventsPath, result.Model); telemetryErr == nil {
 		applyFixTelemetry(&result, telemetry)
 	}
@@ -408,7 +426,7 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
 	}
-	env := reviewerEnvironment(request.RepoRoot, request.AllowAPIBilling, request.RuntimeDir)
+	env := reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, request.AllowAPIBilling, request.RuntimeDir)
 
 	status, err := checkClaude(parent, request.RepoRoot, c.Config, request.WorkDir, env, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
