@@ -31,9 +31,26 @@ func TestFollowUpResolutionRequiresExplicitCompleteAgreement(t *testing.T) {
 			}
 		})
 	}
-	reviewers := []model.ReviewerResult{resolved("claude"), resolved("codex")}
+	reviewers := []model.ReviewerResult{
+		resolved("claude"), resolved("codex"),
+		{Reviewer: "claude-security", Status: "deferred"},
+		{Reviewer: "claude-escalation", Status: "incomplete"},
+	}
 	if report := CompareFollowUp(prior, nil, reviewers); len(report.Resolved) != 1 || len(report.Resolved[0].Assessments) != 2 {
 		t.Fatalf("comparison = %#v", report)
+	}
+}
+
+func TestUnlinkedReassessmentIsUncertainOnlyInComparison(t *testing.T) {
+	prior := &model.FollowUpContext{Findings: []model.ConsolidatedFinding{{ID: "old", Claim: "Previous claim"}}}
+	r := completedReview("codex", "request_changes")
+	r.Report.Findings = []model.Finding{blockingFinding("F1")}
+	r.Report.Reassessments = []model.Reassessment{{FindingID: "old", Status: "unresolved", Evidence: "Still reproducible"}}
+	current := BlockingCandidates([]model.ReviewerResult{r})
+	report := CompareFollowUp(prior, current, []model.ReviewerResult{r})
+	if len(report.Unverified) != 1 || report.Unverified[0].Assessments["codex"].Status != "uncertain" ||
+		len(report.New) != 1 || r.Report.Reassessments[0].Status != "unresolved" {
+		t.Fatalf("comparison = %+v, original = %+v", report, r.Report)
 	}
 }
 

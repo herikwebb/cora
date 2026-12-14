@@ -23,17 +23,23 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		entry := model.FindingComparison{Previous: old, Assessments: make(map[string]model.Reassessment)}
 		allResolved := true
 		for _, reviewer := range reviewers {
+			// Targeted passes do not reassess the full history, even when
+			// deferred or unable to complete.
+			if isTargetedSecurityReviewer(reviewer) || reviewer.Reviewer == "claude-escalation" {
+				continue
+			}
 			r := reviewer.Report
 			if reviewer.Status != "completed" || r == nil || !r.ContextComplete || r.Verdict == "abstain" {
 				allResolved = false
 				continue
 			}
-			// Targeted security and adjudication passes have narrower scopes.
-			if isTargetedSecurityReviewer(reviewer) || reviewer.Reviewer == "claude-escalation" {
-				continue
-			}
 			for _, item := range r.Reassessments {
 				if item.FindingID == old.ID {
+					// A provider may have used its own finding ID. Preserve
+					// the report and qualify only the unlinked assessment.
+					if item.Status == "unresolved" && !slices.ContainsFunc(r.Findings, func(f model.Finding) bool { return f.ID == item.FindingID }) {
+						item.Status = "uncertain"
+					}
 					entry.Assessments[reviewer.Reviewer] = item
 				}
 			}

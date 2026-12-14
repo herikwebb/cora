@@ -38,9 +38,13 @@ func TestReassessmentValidation(t *testing.T) {
 	if report, err := parseGeminiReportText(with("[" + item + "]")); err != nil || len(report.Reassessments) != 1 {
 		t.Fatalf("report = %#v, %v", report, err)
 	}
+	mismatched := with("[" + strings.Replace(item, "resolved", "unresolved", 1) + "]")
+	mismatched = strings.Replace(mismatched, `"findings":[]`, `"findings":[`+geminiValidFinding+`]`, 1)
+	if report, err := parseGeminiReportText(mismatched); err != nil || len(report.Findings) != 1 || report.Findings[0].ID != "F1" {
+		t.Fatalf("lost current finding with a local ID: %#v, %v", report, err)
+	}
 	for _, items := range []string{
 		"[" + item + "," + item + "]",
-		"[" + strings.Replace(item, "resolved", "unresolved", 1) + "]",
 		"[" + strings.Replace(item, "resolved", "accepted", 1) + "]",
 		"[" + strings.Replace(item, "Default added", "", 1) + "]",
 		`[{"finding_id":"old","status":"resolved"}]`,
