@@ -1,0 +1,212 @@
+#!/usr/bin/python3 -I
+"""Install and roll back attested CORA alpha releases as the current user."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+REPO = "herikwebb/cora"
+BIN = Path.home() / ".local/bin/cora"
+DATA = Path.home() / ".local/share/cora/updates"
+STATE = DATA / "state.json"
+PENDING = DATA / "pending.json"
+CHANNEL = "v0.1.0-alpha."
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def gh(*args):
+    return subprocess.check_output(
+        ["gh", *args], text=True, timeout=180,
+        env=dict(os.environ, GH_HOST="github.com", GH_PROMPT_DISABLED="1"),
+    )
+
+
+def api(path):
+    return json.loads(gh("api", f"repos/{REPO}/{path}"))
+
+
+def latest():
+    releases = api("releases?per_page=100")
+    numbers = [int(r["tag_name"][len(CHANNEL):]) for r in releases
+               if r["prerelease"] and not r["draft"]
+               and re.fullmatch(re.escape(CHANNEL) + r"[1-9]\d*", r["tag_name"])]
+    require(numbers and max(numbers) >= 3, "No signed alpha release available")
+    return max(numbers)
+
+
+def candidate(directory, tag):
+    target = api("git/ref/tags/" + tag)["object"]
+    sha = target["sha"]
+    require(target["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", sha),
+            "Expected a lightweight release tag pointing at a commit")
+    arch = {"x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
+    name = f"cora_{tag[1:]}_{sys.platform}_{arch}.tar.gz"
+    archive = directory / name
+    gh("release", "download", tag, "--repo", REPO, "--dir", str(directory),
+       "--pattern", name, "--pattern", "SHA256SUMS", "--pattern", "provenance.json")
+    sums = (directory / "SHA256SUMS").read_text().splitlines()
+    require(f"{digest(archive)}  {name}" in sums, "Release checksum mismatch")
+    gh("attestation", "verify", str(archive), "--repo", REPO,
+       "--signer-workflow", REPO + "/.github/workflows/release.yml",
+       "--source-ref", "refs/heads/main", "--source-digest", sha,
+       "--deny-self-hosted-runners", "--bundle", str(directory / "provenance.json"))
+
+    # Never unpack archive paths, links or metadata into the installation directory.
+    exe = directory / "cora"
+    with tarfile.open(archive, "r:gz") as tar:
+        members = [m for m in tar if m.name == "cora"]
+        require(len(members) == 1 and members[0].isfile(), "Expected a single regular cora binary")
+        with tar.extractfile(members[0]) as src, exe.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+    exe.chmod(0o755)
+    version = subprocess.check_output([str(exe), "--version"], text=True, timeout=15)
+    require(version.startswith(f"cora version {tag} (source {sha}, built "),
+            "Binary version or source does not match the release")
+    return exe
+
+
+def save(state, path=STATE):
+    temporary = DATA / "state.tmp"
+    temporary.write_text(json.dumps(state, indent=2) + "\n")
+    temporary.replace(path)
+
+
+def check_installed(active):
+    require(not BIN.is_symlink(), f"Refusing to replace a symlink at {BIN}")
+    if active:
+        require(BIN.is_file() and digest(BIN) == active["sha256"],
+                "Local binary changed. Preserving the local build and backups.")
+    else:
+        require(not BIN.exists(), f"Unexpected file at {BIN}")
+
+
+def recover():
+    # A process can stop on either side of the atomic binary rename. Only rotate
+    # the backup if the installed hash confirms the new build became active.
+    if not PENDING.exists():
+        return
+    pending = json.loads(PENDING.read_text())
+    state = pending["state"]
+    if BIN.is_file() and not BIN.is_symlink() and digest(BIN) == state["active"]["sha256"]:
+        if pending["backup"]:
+            staged = DATA / "backup.tmp"
+            target = DATA / pending["backup"]
+            if staged.exists():
+                staged.replace(target)
+            require(digest(target) == state["previous"]["sha256"], "Backup checksum mismatch")
+        save(state)
+    else:
+        check_installed(pending["before"])
+    PENDING.unlink()
+
+
+def replace(exe, state, active, backup=None):
+    before = state["active"]
+    state["active"] = active
+    save({"state": state, "before": before, "backup": backup}, PENDING)
+    check_installed(before)
+    exe.replace(BIN)
+    recover()
+
+
+def update(state, directory):
+    number = latest()
+    require(number >= state["highest"], "Refusing a release downgrade")
+    tag = CHANNEL + str(number)
+    current = state["active"]
+    check_installed(current)
+    if current and current["tag"] == tag:
+        print(f"Already running {tag}")
+        return
+    exe = candidate(directory, tag)
+    destination = None
+    if current:
+        backup = DATA / "backup.tmp"
+        shutil.copyfile(BIN, backup)
+        require(digest(backup) == current["sha256"], "Installed binary changed during backup")
+        if not STATE.exists():
+            require(not (DATA / "original").exists(), "Original backup already exists")
+            destination = "original"
+            state["original"] = current
+        else:
+            destination = "previous"
+        state["previous"] = current
+    state["highest"] = number
+    replace(exe, state, {"tag": tag, "sha256": digest(exe)}, destination)
+    print(f"Installed {tag} at {BIN}")
+
+
+def rollback(state, directory, original):
+    record = state.get("original" if original else "previous")
+    require(record, "No backup available")
+    source = DATA / ("original" if record == state.get("original") else "previous")
+    require(source.is_file() and not source.is_symlink(), "Missing backup")
+    exe = directory / "cora"
+    shutil.copyfile(source, exe)
+    require(digest(exe) == record["sha256"], "Backup checksum mismatch")
+    exe.chmod(0o755)
+    state["paused"] = True
+    replace(exe, state, record)
+    print(f"Restored {record['tag']}. Automatic updates paused. Run cora-update resume to update.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", nargs="?", default="update",
+                        choices=["install", "update", "status", "pause", "resume", "rollback"])
+    parser.add_argument("--original", action="store_true", help="restore the pre-install backup")
+    args = parser.parse_args()
+    if args.original and args.command != "rollback":
+        parser.error("--original requires rollback")
+    os.umask(0o077)
+    DATA.mkdir(parents=True, exist_ok=True)
+    BIN.parent.mkdir(parents=True, exist_ok=True)
+    os.chdir(DATA)
+    with (DATA / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        recover()
+        if STATE.exists():
+            state = json.loads(STATE.read_text())
+        else:
+            require(args.command == "install", "Run cora-update install first")
+            active = {"tag": "original", "sha256": digest(BIN)} if BIN.is_file() else None
+            state = {"active": active, "paused": False, "highest": 0}
+        if args.command == "status":
+            print(json.dumps(state, indent=2))
+            check_installed(state["active"])
+            return
+        if args.command in ("pause", "resume"):
+            state["paused"] = args.command == "pause"
+            save(state)
+        if args.command != "rollback" and state["paused"]:
+            print("Updates paused")
+            return
+        with tempfile.TemporaryDirectory(dir=BIN.parent) as temp:
+            if args.command == "rollback":
+                rollback(state, Path(temp), args.original)
+            else:
+                update(state, Path(temp))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
+        sys.exit(f"cora-update: {error}")

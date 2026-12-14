@@ -23,7 +23,9 @@ and unsigned; CORA does not publish reviews, push changes, or merge PRs.
 
 ### 1. Install CORA
 
-You need Git, Go 1.27 or later, and `make`. Install
+On macOS you can [install verified alpha releases with automatic updates and rollback](docs/updates.md).
+
+To build from source, you need Git, Go 1.27 or later, and `make`. Install
 [Codex CLI](https://developers.openai.com/codex/cli/) and
 [Claude Code](https://code.claude.com/docs/en/quickstart), then sign in with
 ChatGPT and a Claude.ai subscription, respectively.
@@ -207,4 +209,5 @@ Other updates need manual review.
 
 Keep Dependabot alerts and security updates enabled in GitHub and require
 both checks on `main`. To pause automatic merges, disable the **Merge Go
-security patches** workflow. Installed binaries still need to be rebuilt.
+security patches** workflow. See [verified releases and local updates](docs/updates.md)
+for how fixes reach installed binaries.
