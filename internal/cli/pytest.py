@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import sysconfig
+from types import ModuleType
 
 source, *siblings = map(Path, sys.argv[1:])
 del sys.argv[1:]
@@ -33,13 +34,33 @@ def checkout_path(path):
     return None
 
 
-def redirect(entry):
+def source_path(entry):
+    # A checkout symlink may point out, or an external alias may point in.
     path = Path(entry)
     relative = checkout_path(path)
     if relative is None:
-        # An alias outside the checkout can point into its source tree.
-        relative = checkout_path(path.resolve())
+        resolved = path.resolve()
+        if resolved != path:
+            relative = checkout_path(resolved)
+    return relative
+
+
+def redirect(entry):
+    relative = source_path(entry)
     return entry if relative is None else str(snapshot / relative)
+
+
+def module_paths(module):
+    # Inspect stored metadata without running a lazy module or __getattr__.
+    if not issubclass(type(module), ModuleType):
+        return
+    metadata = ModuleType.__getattribute__(module, "__dict__")
+    filename = metadata.get("__file__")
+    yield filename
+    origin = getattr(metadata.get("__spec__"), "origin", None)
+    if origin not in (filename, "built-in", "frozen"):
+        yield origin
+    yield from metadata.get("__path__") or ()
 
 
 # Keep the same precedence as python -m pytest. An editable .pth entry
@@ -49,12 +70,10 @@ import pytest
 
 status = pytest.main()
 if status == 0:
-    # Import hooks may bypass sys.path. Check resolved origins and package
-    # search paths, including namespace packages with no __file__.
+    # Import hooks can bypass sys.path, including for namespace packages.
     for module in list(sys.modules.values()):
-        paths = getattr(module, "__path__", ()) or ()
-        for entry in (getattr(module, "__file__", None), *paths):
-            if isinstance(entry, str) and checkout_path(Path(entry).resolve()) is not None:
+        for entry in module_paths(module):
+            if isinstance(entry, (str, os.PathLike)) and source_path(entry) is not None:
                 sys.exit(f"pytest imported {entry} from the original checkout. "
                          "Use an environment without this editable install and "
                          "configure pytest's pythonpath relative to the project.")

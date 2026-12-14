@@ -412,6 +412,70 @@ sys.path.insert(0, lib)
 	}
 }
 
+func TestPythonCheckLoadedModules(t *testing.T) {
+	source := t.TempDir()
+	snapshot := t.TempDir()
+	command, site := pythonTestEnvironment(t, source, filepath.Join(source, ".venv"))
+	run := func(t *testing.T, startup, pytest string, wantBlocked bool) {
+		t.Helper()
+		writeCLIFile(t, filepath.Join(site, "editable.pth"), startup)
+		writeCLIFile(t, filepath.Join(site, "pytest.py"), pytest)
+		cmd := exec.Command(command[0], command[1:]...)
+		cmd.Dir = snapshot
+		out, err := cmd.CombinedOutput()
+		if wantBlocked {
+			if err == nil || !bytes.Contains(out, []byte("original checkout")) {
+				t.Fatalf("expected source import to be rejected: %v: %s", err, out)
+			}
+		} else if err != nil {
+			t.Fatalf("unexpected validation failure: %v: %s", err, out)
+		}
+	}
+
+	t.Run("preloaded source symlink", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires file symlinks")
+		}
+		external := filepath.Join(t.TempDir(), "external.py")
+		writeCLIFile(t, external, "value = 'original'\n")
+		if err := os.Symlink(external, filepath.Join(source, "linked.py")); err != nil {
+			t.Fatal(err)
+		}
+		writeCLIFile(t, filepath.Join(snapshot, "linked.py"), "value = 'reviewed'\n")
+		run(t, source+"\nimport linked\n", "def main():\n    import linked\n    assert linked.value == 'original'\n    return 0\n", true)
+	})
+	t.Run("source origin without file attribute", func(t *testing.T) {
+		origin := filepath.Join(source, "src", "sample.py")
+		writeCLIFile(t, origin, "value = 'original'\n")
+		writeCLIFile(t, filepath.Join(snapshot, "sample.py"), "value = 'reviewed'\n")
+		writeCLIFile(t, filepath.Join(site, "finder.py"), fmt.Sprintf(`import sys
+from importlib.machinery import ModuleSpec, SourceFileLoader
+
+class Finder:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "sample":
+            origin = %q
+            return ModuleSpec(fullname, SourceFileLoader(fullname, origin), origin=origin)
+
+sys.meta_path.insert(0, Finder())
+`, origin))
+		run(t, "import finder\n", "def main():\n    import sample\n    assert '__file__' not in vars(sample)\n    return 0\n", true)
+	})
+	t.Run("unused lazy import", func(t *testing.T) {
+		writeCLIFile(t, filepath.Join(snapshot, "optional.py"), "raise AssertionError('lazy module executed')\n")
+		run(t, "", `def main():
+    import sys
+    from importlib.util import LazyLoader, find_spec, module_from_spec
+    spec = find_spec("optional")
+    spec.loader = LazyLoader(spec.loader)
+    module = module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return 0
+`, false)
+	})
+}
+
 func TestPythonCheckAllowsNestedSnapshotAndEnvironmentAtRoot(t *testing.T) {
 	source := t.TempDir()
 	snapshot := filepath.Join(source, "tmp", "clone")
