@@ -61,20 +61,41 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	return report
 }
 
-// FollowUpReassessmentHash binds every reusable recheck, including evidence
-// hidden by an accepted choice that another reviewer may reopen on retry.
+// FollowUpReassessmentHash includes silent and incomplete ordinary reviewers.
+// Losing one of them could turn an unverified finding into a resolution.
 func FollowUpReassessmentHash(reviewers []model.ReviewerResult) string {
+	return followUpReassessmentHash(reviewers, false)
+}
+
+// MatchesFollowUpReassessmentHash also recognizes earlier records that only
+// hashed nonempty rechecks. Their resolution status is validated separately.
+func MatchesFollowUpReassessmentHash(expected string, reviewers []model.ReviewerResult) bool {
+	return expected == FollowUpReassessmentHash(reviewers) || expected == followUpReassessmentHash(reviewers, true)
+}
+
+func eligibleForRecheck(reviewer model.ReviewerResult) bool {
+	r := reviewer.Report
+	return reviewer.Status == "completed" && r != nil && r.ContextComplete && (r.Verdict == "approve" || r.Verdict == "request_changes")
+}
+
+func followUpReassessmentHash(reviewers []model.ReviewerResult, legacy bool) string {
 	hash := sha256.New()
 	encoder := json.NewEncoder(hash)
 	for _, reviewer := range reviewers {
-		r := reviewer.Report
-		if isTargetedSecurityReviewer(reviewer) || reviewer.Status != "completed" || r == nil ||
-			!r.ContextComplete || r.Verdict == "abstain" || len(r.Reassessments) == 0 {
+		if isTargetedSecurityReviewer(reviewer) || (!legacy && reviewer.Reviewer == "claude-escalation") {
 			continue
 		}
-		// Strings and string-only reassessments always encode into a hash.
+		eligible := eligibleForRecheck(reviewer)
+		if legacy && (!eligible || len(reviewer.Report.Reassessments) == 0) {
+			continue
+		}
 		_ = encoder.Encode(reviewer.Reviewer)
-		_ = encoder.Encode(r.Reassessments)
+		if !legacy {
+			_ = encoder.Encode(eligible)
+		}
+		if eligible {
+			_ = encoder.Encode(reviewer.Report.Reassessments)
+		}
 	}
 	return hex.EncodeToString(hash.Sum(nil))
 }
@@ -91,7 +112,7 @@ func FollowUpAssessments(id string, reviewers []model.ReviewerResult) (map[strin
 			continue
 		}
 		r := reviewer.Report
-		if reviewer.Status != "completed" || r == nil || !r.ContextComplete || r.Verdict == "abstain" {
+		if !eligibleForRecheck(reviewer) {
 			allResolved = false
 			continue
 		}

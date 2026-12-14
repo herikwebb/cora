@@ -198,13 +198,18 @@ func validateDecisionBinding(run Run, manifest model.Manifest, decision *model.D
 		return errors.New("recorded decision and manifest disagree on the follow-up source")
 	}
 	if comparison := decision.FollowUp; comparison != nil {
-		if comparison.ReassessmentHash != "" && comparison.ReassessmentHash != verdict.FollowUpReassessmentHash(manifest.Reviewers) {
+		if comparison.ReassessmentHash != "" && !verdict.MatchesFollowUpReassessmentHash(comparison.ReassessmentHash, manifest.Reviewers) {
 			return errors.New("recorded decision and manifest disagree on follow-up assessments")
 		}
-		for _, group := range [][]model.FindingComparison{comparison.Resolved, comparison.Unresolved, comparison.Unverified} {
-			for _, entry := range group {
-				assessments, _ := verdict.FollowUpAssessments(entry.Previous.ID, manifest.Reviewers)
-				if !maps.Equal(assessments, entry.Assessments) {
+		for _, group := range []struct {
+			entries          []model.FindingComparison
+			resolved, linked bool
+		}{{comparison.Resolved, true, false}, {comparison.Unresolved, false, true}, {comparison.Unverified, false, false}} {
+			for _, entry := range group.entries {
+				assessments, allResolved := verdict.FollowUpAssessments(entry.Previous.ID, manifest.Reviewers)
+				linked := entry.CurrentID != ""
+				resolved := !linked && allResolved && len(assessments) > 0
+				if linked != group.linked || resolved != group.resolved || !maps.Equal(assessments, entry.Assessments) {
 					return fmt.Errorf("recorded decision and manifest disagree on follow-up assessments for %s", entry.Previous.ID)
 				}
 			}
