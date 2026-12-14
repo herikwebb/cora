@@ -422,6 +422,16 @@ func (r Repo) ResolveAutoFixTarget(ctx context.Context, baseRef, baseSHA, expect
 	if head != expectedHeadSHA {
 		return model.Target{}, errors.New("auto-fix agent changed HEAD or Git branch state")
 	}
+	// Auto-fix starts with a clean index and the agent may only change
+	// working files. A staged deletion with an identical untracked file
+	// can cancel out of the patch, so check the index independently.
+	staged, err := gitBytes(ctx, r.Root, "--no-optional-locks", "diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", head, "--")
+	if err != nil {
+		return model.Target{}, fmt.Errorf("check auto-fix index: %w", err)
+	}
+	if len(staged) != 0 {
+		return model.Target{}, errors.New("auto-fix stopped because the Git index differs from HEAD")
+	}
 	patch, err := r.workingTreeDiff(ctx, baseSHA)
 	if err != nil {
 		return model.Target{}, err

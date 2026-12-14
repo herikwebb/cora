@@ -436,3 +436,30 @@ func TestCloneIgnoresUnresolvableOwnershipException(t *testing.T) {
 	}
 	defer workspace.Close(ctx)
 }
+
+func TestAutoFixRejectsIndexOnlyRemovalOfUnchangedFile(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	base := gitTestOutput(t, root, "rev-parse", "HEAD")
+	gitTest(t, root, "switch", "-c", "feature")
+	writeGitFile(t, filepath.Join(root, "feat.txt"), "addition\n")
+	gitTest(t, root, "add", "feat.txt")
+	gitTest(t, root, "commit", "-m", "test(git): add a feature file")
+	head := gitTestOutput(t, root, "rev-parse", "HEAD")
+	repo := Repo{Root: root}
+	target, err := repo.ResolveAutoFixTarget(ctx, "main", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "rm", "--cached", "app.txt")
+	if valid, err := repo.VerifyTarget(ctx, target); valid || err == nil || !strings.Contains(err.Error(), "Git index") {
+		t.Fatalf("accepted auto-fix after staged deletion: valid=%v err=%v", valid, err)
+	}
+	if _, err := repo.ResolveAutoFixTarget(ctx, "main", base, head); err == nil || !strings.Contains(err.Error(), "Git index") {
+		t.Fatalf("resolved an auto-fix target after staged deletion: %v", err)
+	}
+	gitTest(t, root, "restore", "--staged", "app.txt")
+	if valid, err := repo.VerifyTarget(ctx, target); !valid || err != nil {
+		t.Fatalf("restoring the index did not restore the target: valid=%v err=%v", valid, err)
+	}
+}
