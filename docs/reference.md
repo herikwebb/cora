@@ -148,7 +148,9 @@ severity and confidence. Approval rules still use severity and reviewer votes.
 Use [a follow-up](workflows.md#follow-up-after-making-changes) to record an
 accepted design choice. A rationale settles only an undisputed preference.
 Defects and uncertain classifications still require evidence of a fix, even
-if a later reviewer labels the same concern a preference.
+if a later reviewer labels the same concern a preference. An explicit reviewer
+objection also keeps a preference unverified until a later review confirms
+resolution. A silent review cannot clear that objection.
 
 ### Relationship to the change
 

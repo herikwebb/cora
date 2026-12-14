@@ -46,7 +46,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 		// and moves without changing the current reviewers' findings.
 		pending := make(map[string]bool)
 		for _, entry := range prior.Unresolved {
-			if entry.Previous.NeedsFollowUpEvidence() {
+			if entry.NeedsFollowUpEvidence() {
 				pending[entry.CurrentID] = true
 				for _, id := range entry.AdditionalCurrentIDs {
 					pending[id] = true
@@ -60,6 +60,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 		}
 		// A silent or interrupted pass cannot make an old concern disappear.
 		for _, entry := range prior.Unverified {
+			entry.Previous.RequiresVerification = entry.NeedsFollowUpEvidence()
 			history.Findings = append(history.Findings, entry.Previous)
 		}
 	}

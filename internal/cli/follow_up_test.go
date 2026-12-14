@@ -201,6 +201,47 @@ cat > "$2" <<'REPORT'
 	}
 }
 
+func TestAcceptedPreferenceRetainsExplicitObjectionsAcrossReviews(t *testing.T) {
+	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{{ID: "old", Kind: model.KindPreference, Claim: "Retain the response format"}}}
+	choice := []string{"old=Keep the new response format"}
+	accepted, err := followUpContext(first, choice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if silent := verdict.CompareFollowUp(accepted, nil, nil); len(silent.Unverified) != 0 || len(silent.AcceptedDesigns) != 1 {
+		t.Fatalf("undisputed choice: %+v", silent)
+	}
+	reviewer := func(status string) []model.ReviewerResult {
+		return []model.ReviewerResult{{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+			Verdict: "approve", ContextComplete: true,
+			Reassessments: []model.Reassessment{{FindingID: "old", Status: status, Evidence: "Checked the existing client"}},
+		}}}
+	}
+	for _, status := range []string{"uncertain", "unresolved"} {
+		objection := verdict.CompareFollowUp(accepted, nil, reviewer(status))
+		if len(objection.Unverified) != 1 || objection.Unverified[0].Assessments["codex"].Evidence == "" || len(objection.AcceptedDesigns) != 1 {
+			t.Fatalf("%s objection lost: %+v", status, objection)
+		}
+		// Accept the choice only after the reviewer objected.
+		history, err := followUpContext(first, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := model.Decision{RunID: "second", FollowUp: verdict.CompareFollowUp(history, nil, reviewer(status))}
+		next, err := followUpContext(second, choice)
+		if err != nil || len(next.Findings) != 1 || !next.Findings[0].RequiresVerification || second.FollowUp.Unverified[0].Previous.RequiresVerification {
+			t.Fatalf("verification requirement: %+v, %v", next, err)
+		}
+		silent := verdict.CompareFollowUp(next, nil, nil)
+		if len(silent.Unverified) != 1 || len(silent.AcceptedDesigns) != 1 {
+			t.Fatalf("silence cleared objection: %+v", silent)
+		}
+		if resolved := verdict.CompareFollowUp(next, nil, reviewer("resolved")); len(resolved.Resolved) != 1 {
+			t.Fatalf("explicit recheck failed: %+v", resolved)
+		}
+	}
+}
+
 func TestAcceptedDesignCannotRetireAnUnverifiedDefectAcrossReviews(t *testing.T) {
 	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{{ID: "old", Kind: model.KindDefect, Claim: "Empty response"}}}
 	history, err := followUpContext(first, []string{"old=Retain the API contract"})
