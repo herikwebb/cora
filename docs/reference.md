@@ -110,6 +110,8 @@ a specific trusted Git revision.
 target's effective configuration. Plain `plan` never launches a provider CLI.
 
 Keep reviewer executables and auto-fix commands outside the reviewed checkout.
+When using `-C`, provider checks also exclude the checkout where you launched
+CORA, even if the target is a symlink outside Git.
 CORA checks each link in the executable path before running it. Provider
 processes also exclude relative directories and paths into the checkout
 from `PATH`. CORA verifies script interpreters too, including those selected by

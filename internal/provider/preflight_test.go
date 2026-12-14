@@ -34,13 +34,13 @@ esac
 	}
 	cfg := config.Reviewer{Command: "./wrapper", Model: "custom"}
 	writeWrapper("Logged in using ChatGPT")
-	status, err := Preflight(context.Background(), "", "codex", cfg, false)
+	status, err := Preflight(context.Background(), nil, "codex", cfg, false)
 	if err != nil || !filepath.IsAbs(status.Tool) || status.ModelSupport != "unknown" || status.Auth != "chatgpt" {
 		t.Fatalf("wrapper status = %+v, %v", status, err)
 	}
 	for _, login := range []string{"Using API key", "Using API key (not ChatGPT)", "Not logged in using ChatGPT", "ChatGPT", "Logged in using ChatGPT\nUsing API key"} {
 		writeWrapper(login)
-		if _, err := Preflight(t.Context(), "", "codex", cfg, false); err == nil {
+		if _, err := Preflight(t.Context(), nil, "codex", cfg, false); err == nil {
 			t.Fatalf("preflight accepted ambiguous login %q", login)
 		}
 		result := (Codex{Config: cfg}).Review(t.Context(), Request{WorkDir: t.TempDir(), RunDir: t.TempDir(), Timeout: time.Second})
@@ -54,7 +54,7 @@ esac
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Preflight(ctx, "", "codex", cfg, false); !errors.Is(err, context.Canceled) {
+	if _, err := Preflight(ctx, nil, "codex", cfg, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled preflight = %v", err)
 	}
 }
@@ -63,7 +63,7 @@ func TestPreflightChecksIsolatedGeminiSessionAndVersion(t *testing.T) {
 	geminiTestAuth(t)
 	cfg := config.Defaults().Reviewers.Gemini
 	cfg.Command = geminiTestCLI(t, "0.45.0", "exit 99")
-	if _, err := Preflight(context.Background(), "", "gemini", cfg, false); err == nil || !strings.Contains(err.Error(), "0.46.0") {
+	if _, err := Preflight(context.Background(), nil, "gemini", cfg, false); err == nil || !strings.Contains(err.Error(), "0.46.0") {
 		t.Fatalf("unsupported Gemini version = %v", err)
 	}
 	script := `#!/bin/sh
@@ -76,7 +76,7 @@ echo '0.46.0'
 		t.Fatal(err)
 	}
 	t.Setenv("OPENAI_API_KEY", "unrelated")
-	status, err := Preflight(context.Background(), "", "gemini", cfg, false)
+	status, err := Preflight(context.Background(), nil, "gemini", cfg, false)
 	if err != nil || status.Auth != "google-oauth" || status.ModelSupport != "unknown" {
 		t.Fatalf("Gemini preflight = %+v, %v", status, err)
 	}
@@ -115,7 +115,7 @@ esac
 	}
 	const relative = "current/../reviewer"
 	for _, path := range []string{relative, dir + "/" + relative} {
-		status, err := Preflight(t.Context(), t.TempDir(), "codex", config.Reviewer{Command: path}, false)
+		status, err := Preflight(t.Context(), []string{t.TempDir()}, "codex", config.Reviewer{Command: path}, false)
 		if err != nil || status.Auth != "chatgpt" || !filepath.IsAbs(status.Tool) {
 			t.Fatalf("pinned %q resolved to %+v, %v", path, status, err)
 		}
@@ -170,7 +170,7 @@ func TestProviderExecutablesMustBeOutsideCheckout(t *testing.T) {
 		cfg := config.Reviewer{Command: command, Model: "model", MaxTurns: 5}
 		request := Request{RepoRoot: root, WorkDir: t.TempDir(), RunDir: t.TempDir(), Timeout: time.Second}
 		for _, adapter := range []Adapter{Codex{Config: cfg}, Claude{Config: cfg}, Gemini{Config: cfg}} {
-			if _, err := Preflight(t.Context(), root, adapter.Name(), cfg, false); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
+			if _, err := Preflight(t.Context(), []string{root}, adapter.Name(), cfg, false); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
 				t.Errorf("%s accepted checkout command %q at preflight: %v", adapter.Name(), command, err)
 			}
 			if result := adapter.Review(t.Context(), request); !strings.Contains(result.Error, "outside the reviewed checkout") {
@@ -241,7 +241,7 @@ esac
 	cfg := config.Defaults()
 	cfg.Reviewers.Codex.Command, cfg.AutoFix.Command = wrapper, wrapper
 	for _, name := range []string{"codex", "claude", "gemini"} {
-		if status, err := Preflight(t.Context(), root, name, config.Reviewer{Command: wrapper}, false); err != nil || status.ToolVersion != "0.46.0" {
+		if status, err := Preflight(t.Context(), []string{root}, name, config.Reviewer{Command: wrapper}, false); err != nil || status.ToolVersion != "0.46.0" {
 			t.Errorf("%s preflight used the wrong interpreter: %+v, %v", name, status, err)
 		}
 	}
@@ -285,7 +285,7 @@ func TestProviderRejectsExternalWrappersUsingCheckoutInterpreters(t *testing.T) 
 		}
 		cfg := config.Reviewer{Command: wrapper, Model: "model", MaxTurns: 5}
 		for _, name := range []string{"codex", "claude", "gemini"} {
-			if _, err := Preflight(t.Context(), root, name, cfg, false); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
+			if _, err := Preflight(t.Context(), []string{root}, name, cfg, false); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
 				t.Errorf("%s accepted interpreter %q: %v", name, interpreter, err)
 			}
 		}
@@ -323,7 +323,7 @@ func TestProviderRejectsNestedEnvAndUnsafeFallbacks(t *testing.T) {
 	t.Setenv("PATH", strings.Join([]string{bin, fallback}, string(os.PathListSeparator)))
 	cfg := config.Reviewer{Command: filepath.Join(bin, "wrapper")}
 	write(cfg.Command, "#!/usr/bin/env -S env node\n", 0o700)
-	if _, err := Preflight(t.Context(), root, "codex", cfg, false); err == nil || !strings.Contains(err.Error(), "nested env") {
+	if _, err := Preflight(t.Context(), []string{root}, "codex", cfg, false); err == nil || !strings.Contains(err.Error(), "nested env") {
 		t.Fatalf("accepted nested env: %v", err)
 	}
 	write(cfg.Command, "#!/usr/bin/env node\n", 0o700)
@@ -331,7 +331,7 @@ func TestProviderRejectsNestedEnvAndUnsafeFallbacks(t *testing.T) {
 	write(blocked, "#!/bin/sh\n", 0o600)
 	for _, interpreter := range []string{blocked, "/bin/sh"} {
 		write(filepath.Join(bin, "node"), "#!"+interpreter+"\necho ran > '"+marker+"'\n", 0o700)
-		if _, err := Preflight(t.Context(), root, "codex", cfg, false); err == nil {
+		if _, err := Preflight(t.Context(), []string{root}, "codex", cfg, false); err == nil {
 			t.Fatalf("accepted unverified fallback after %s", interpreter)
 		}
 	}
@@ -366,7 +366,7 @@ echo '0.46.0'
 	}
 	for _, dir := range []string{root, "alias"} {
 		t.Setenv("TMPDIR", dir)
-		if _, err := Preflight(t.Context(), root, "gemini", cfg, false); err == nil || !strings.Contains(err.Error(), "temporary directory") {
+		if _, err := Preflight(t.Context(), []string{root}, "gemini", cfg, false); err == nil || !strings.Contains(err.Error(), "temporary directory") {
 			t.Fatalf("accepted checkout-local TMPDIR %q: %v", dir, err)
 		}
 	}
@@ -374,7 +374,7 @@ echo '0.46.0'
 		t.Fatal("Gemini ran with a checkout-local temporary directory")
 	}
 	t.Setenv("TMPDIR", "scratch")
-	if status, err := Preflight(t.Context(), root, "gemini", cfg, false); err != nil || status.Auth != "google-oauth" {
+	if status, err := Preflight(t.Context(), []string{root}, "gemini", cfg, false); err != nil || status.Auth != "google-oauth" {
 		t.Fatalf("relative external TMPDIR: %+v, %v", status, err)
 	}
 	if entries, err := os.ReadDir("scratch"); err != nil || len(entries) != 0 {

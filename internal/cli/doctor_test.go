@@ -189,7 +189,7 @@ esac
 `)
 	cfg.Escalation.Effort = "ultracode"
 	cfg.Escalation.AdjudicateDisagreements = true
-	report, err := runProviderChecks(context.Background(), "", cfg, plannedReviewers(cfg, false))
+	report, err := runProviderChecks(context.Background(), nil, cfg, plannedReviewers(cfg, false))
 	if err != nil || report.Ready || len(report.Checks) != 2 || len(report.BlockingIssues) != 2 {
 		t.Fatalf("report = %+v, %v", report, err)
 	}
@@ -334,5 +334,75 @@ func TestDoctorReportsInterruptedDiscovery(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || commandErrorExitCode(err, &bytes.Buffer{}) != 130 {
 			t.Fatalf("interrupted %v: %v", args, err)
 		}
+	}
+}
+
+func TestDoctorProtectsImplicitAndRelativeGitWorkTrees(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repository := t.TempDir()
+	gitCLI(t, repository, "init", "-b", "main")
+	t.Setenv("GIT_DIR", filepath.Join(repository, ".git"))
+	t.Chdir(t.TempDir())
+	for _, workTree := range []string{"", "relative"} {
+		start := t.TempDir()
+		bin := filepath.Join(start, workTree, "bin")
+		if err := os.MkdirAll(bin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		git := filepath.Join(bin, "git")
+		if err := os.WriteFile(git, []byte("#!/bin/sh\necho ran > \"$0.ran\"\nexit 2\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_WORK_TREE", workTree)
+		t.Setenv("PATH", bin)
+		if _, err := runDoctorCLI(t, "-C", start, "doctor"); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
+			t.Fatalf("work tree %q did not exclude local Git: %v", workTree, err)
+		}
+		if _, err := os.Stat(git + ".ran"); !os.IsNotExist(err) {
+			t.Fatalf("ran Git in work tree %q", workTree)
+		}
+	}
+}
+
+func TestDoctorKeepsLaunchCheckoutWhenTargetLinksOutsideGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	personal, err := config.UserPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, external := t.TempDir(), t.TempDir()
+	gitCLI(t, root, "init", "-b", "main")
+	t.Chdir(root)
+	if err := os.Symlink(external, "subproject"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("wrapper", []byte("#!/bin/sh\necho ran > \"$0.ran\"\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root)
+	for _, command := range []string{"./wrapper", "wrapper"} {
+		writeCLIFile(t, personal, fmt.Sprintf(`minimum_approvals=1
+[reviewers.codex]
+command=%q
+[reviewers.claude]
+enabled=false
+[escalation]
+enabled=false
+`, command))
+		out, err := runDoctorCLI(t, "-C", "subproject", "doctor", "--json")
+		if err == nil || !strings.Contains(out, "outside the reviewed checkout") {
+			t.Fatalf("accepted launch checkout command %q: %s, %v", command, out, err)
+		}
+	}
+	if _, err := os.Stat("wrapper.ran"); !os.IsNotExist(err) {
+		t.Fatal("ran a wrapper from the launch checkout")
 	}
 }

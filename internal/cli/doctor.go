@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/herikwebb/cora/internal/config"
@@ -49,7 +50,7 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			repoRoot, cfg, err := doctorConfig(ctx, opts.repo, input.Base, cfg)
+			roots, cfg, err := doctorConfig(ctx, opts.repo, input.Base, cfg)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -61,7 +62,7 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			}
 			// Include every enabled role, even security reviews that would
 			// normally be triggered by the changed paths.
-			report, err := runProviderChecks(ctx, repoRoot, cfg, plannedReviewers(cfg, true))
+			report, err := runProviderChecks(ctx, roots, cfg, plannedReviewers(cfg, true))
 			if err != nil {
 				return err
 			}
@@ -115,47 +116,62 @@ func possibleCheckoutRoots(start string) ([]string, error) {
 	}
 }
 
-func doctorConfig(ctx context.Context, start, base string, personal config.Config) (string, config.Config, error) {
+func doctorConfig(ctx context.Context, start, base string, personal config.Config) ([]string, config.Config, error) {
 	roots, err := possibleCheckoutRoots(start)
 	if err != nil {
-		return "", personal, err
+		return nil, personal, err
 	}
-	if workTree := os.Getenv("GIT_WORK_TREE"); workTree != "" {
+	// Git runs in the selected directory. GIT_DIR alone can make it an
+	// implicit work tree even without a .git marker.
+	if workTree := os.Getenv("GIT_WORK_TREE"); workTree != "" || os.Getenv("GIT_DIR") != "" {
+		if !filepath.IsAbs(workTree) {
+			dir, err := filepath.Abs(start)
+			if err != nil {
+				return nil, personal, err
+			}
+			workTree = dir + string(filepath.Separator) + workTree
+		}
 		roots = append(roots, workTree)
 	}
-	if len(roots) == 0 && os.Getenv("GIT_DIR") == "" && base == "" {
-		cfg, err := config.ApplyRepository(personal, "", nil)
-		return "", cfg, err
-	}
+	needsGit := len(roots) != 0 || base != ""
+	// A relative command still resolves in the launch checkout when -C
+	// selects another repository or follows a symlink outside Git.
 	if start != "." {
 		cwdRoots, err := possibleCheckoutRoots(".")
 		if err != nil {
-			return "", personal, err
+			return nil, personal, err
 		}
 		roots = append(roots, cwdRoots...)
 	}
+	if !needsGit {
+		cfg, err := config.ApplyRepository(personal, "", nil)
+		return roots, cfg, err
+	}
 	git, err := provider.CheckedHostCommand("git", roots...)
 	if err != nil {
-		return "", personal, fmt.Errorf("cannot verify the checkout for provider checks: %w", err)
+		return nil, personal, fmt.Errorf("cannot verify the checkout for provider checks: %w", err)
 	}
 	ctx = gitx.WithExecutable(ctx, git)
 	repo, err := gitx.Discover(ctx, start)
 	if err != nil {
-		return "", personal, fmt.Errorf("cannot verify the checkout for provider checks: %w", err)
+		return nil, personal, fmt.Errorf("cannot verify the checkout for provider checks: %w", err)
+	}
+	if !slices.Contains(roots, repo.Root) {
+		roots = append(roots, repo.Root)
 	}
 	if base == "" {
 		cfg, err := config.ApplyRepository(personal, "", nil)
-		return repo.Root, cfg, err
+		return roots, cfg, err
 	}
 	sha, err := repo.ResolveRevision(ctx, base)
 	if err != nil {
-		return "", personal, err
+		return nil, personal, err
 	}
 	cfg, err := loadTrustedConfig(ctx, repo, personal, model.Target{BaseSHA: sha})
-	return repo.Root, cfg, err
+	return roots, cfg, err
 }
 
-func runProviderChecks(ctx context.Context, repoRoot string, cfg config.Config, reviewers []planReviewer) (doctorReport, error) {
+func runProviderChecks(ctx context.Context, roots []string, cfg config.Config, reviewers []planReviewer) (doctorReport, error) {
 	report := doctorReport{SchemaVersion: model.SchemaVersion, ConfigSources: cfg.LoadedFiles, AllowAPIBilling: cfg.AllowAPIBilling}
 	// Claude's conditional roles often share one model and effort. Probe
 	// each distinct configuration once, keeping the role names visible.
@@ -172,7 +188,7 @@ func runProviderChecks(ctx context.Context, repoRoot string, cfg config.Config, 
 		}
 		index[k] = len(report.Checks)
 		reviewer := config.Reviewer{Command: role.Command, Model: role.Model, Effort: role.Effort, MaxTurns: role.MaxTurns}
-		status, err := provider.Preflight(ctx, repoRoot, role.Provider, reviewer, cfg.AllowAPIBilling)
+		status, err := provider.Preflight(ctx, roots, role.Provider, reviewer, cfg.AllowAPIBilling)
 		if ctx.Err() != nil {
 			return doctorReport{}, ctx.Err()
 		}

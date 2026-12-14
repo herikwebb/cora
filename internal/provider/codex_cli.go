@@ -206,8 +206,8 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 // known actionable phrases in diagnostics, never arbitrary stderr.
 var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not signed in|not authenticated|logged out|signed out|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
 
-func checkCodex(ctx context.Context, repoRoot, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
-	paths, err := codexCandidates(reviewerRoots{repoRoot, dir}, command, codexFallbackPaths())
+func checkCodex(ctx context.Context, roots reviewerRoots, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
+	paths, err := codexCandidates(roots, command, codexFallbackPaths())
 	if err != nil {
 		return CLIStatus{Tool: command, ModelSupport: "unknown"}, err
 	}

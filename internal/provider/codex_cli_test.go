@@ -213,7 +213,7 @@ esac
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := checkCodex(ctx, "", path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
+	if _, err := checkCodex(ctx, nil, path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ignored caller cancellation: %v", err)
 	}
 	for _, tt := range []struct{ login, want string }{
@@ -293,7 +293,7 @@ esac
 	if _, err := selection.authenticate(ctx, dir, nil, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("authentication ignored cancellation: %v", err)
 	}
-	if got, err := checkCodex(t.Context(), "", bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
+	if got, err := checkCodex(t.Context(), nil, bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
 		t.Fatalf("pinned CLI did not keep its own failure: %+v, %v", got, err)
 	}
 	for _, path := range []string{old, ambiguous, loggedOut, billed} {
@@ -478,7 +478,7 @@ esac
 	}
 	t.Setenv("PATH", strings.Join([]string{source, workspace, external}, string(os.PathListSeparator)))
 	env := reviewerEnvironment(reviewerRoots{source, workspace}, false, "")
-	if got, err := checkCodex(t.Context(), source, wrapper, workspace, env, "", "", false); err != nil || got.Auth != "chatgpt" {
+	if got, err := checkCodex(t.Context(), reviewerRoots{source, workspace}, wrapper, workspace, env, "", "", false); err != nil || got.Auth != "chatgpt" {
 		t.Fatalf("trusted interpreter rejected: %+v, %v", got, err)
 	}
 }

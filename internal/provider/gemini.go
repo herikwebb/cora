@@ -245,7 +245,7 @@ func geminiSettings(cfg config.Reviewer, authType string) map[string]any {
 	}
 }
 
-func prepareGeminiSession(session string, cfg config.Reviewer, request Request) (string, []string, map[string]string, string, error) {
+func prepareGeminiSession(session string, cfg config.Reviewer, request Request, additionalRoots ...string) (string, []string, map[string]string, string, error) {
 	workspace := filepath.Join(session, "workspace")
 	home := filepath.Join(session, "home")
 	for _, dir := range []string{workspace, filepath.Join(workspace, ".gemini"), filepath.Join(home, ".gemini")} {
@@ -294,7 +294,8 @@ func prepareGeminiSession(session string, cfg config.Reviewer, request Request) 
 	// Gemini state and disable provider environment discovery. API credentials
 	// for other reviewers never reach this process.
 	values := make(map[string]string)
-	for _, entry := range reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, false, session) {
+	roots := append(reviewerRoots{request.RepoRoot, request.WorkDir}, additionalRoots...)
+	for _, entry := range reviewerEnvironment(roots, false, session) {
 		name, value, _ := strings.Cut(entry, "=")
 		if name != "CODEX_HOME" && name != "CLAUDE_CONFIG_DIR" {
 			values[name] = value
