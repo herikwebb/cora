@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/herikwebb/cora/internal/config"
+	"github.com/herikwebb/cora/internal/gitx"
 	"github.com/herikwebb/cora/internal/model"
+	"github.com/herikwebb/cora/internal/record"
 )
 
 func TestRunnerThreeReviewerConsensusIncludesGeminiAndCanRetryIt(t *testing.T) {
@@ -192,4 +194,47 @@ func fakeGeminiReviewScript(t *testing.T, report string) string {
 		t.Fatal(err)
 	}
 	return "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '0.46.0'; exit 0; fi\ncat >/dev/null\ncat <<'CORA_GEMINI_JSON'\n" + string(envelope) + "\nCORA_GEMINI_JSON\n"
+}
+
+func TestUncommittedGeminiReviewBindsSavedPatch(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := fableRetryTestTarget(t)
+	configureGeminiAuth(t)
+	if err := os.WriteFile(filepath.Join(repo.Root, "new.txt"), []byte("untracked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := repo.ResolveTarget(ctx, gitx.TargetOptions{Uncommitted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	cfg.Reviewers.Codex.Enabled = false
+	cfg.Reviewers.Claude.Enabled = false
+	cfg.Reviewers.Gemini.Enabled = true
+	cfg.Reviewers.Gemini.Command = filepath.Join(t.TempDir(), "gemini")
+	cfg.Escalation.Enabled = false
+	cfg.MinimumApprovals = 1
+	writeExecutable(t, cfg.Reviewers.Gemini.Command, fakeGeminiReviewScript(t, validReport))
+	decision, err := (Runner{Version: "test"}).Run(ctx, repo, target, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Reviewers["gemini"] != "approve" || decision.State != model.StateIncomplete || !strings.Contains(decision.Reason, "advisory") {
+		t.Fatalf("expected advisory result with a completed review, got %#v", decision)
+	}
+	store := record.New(repo.CommonDir)
+	run, err := store.Resolve(decision.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := latestFableRetryManifest(t, repo)
+	if err := store.ValidateReviewArtifacts(run, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.Path, "target.diff"), []byte("modified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ValidateReviewArtifacts(run, manifest); err == nil || !strings.Contains(err.Error(), "target.diff") {
+		t.Fatalf("tampered patch was not rejected: %v", err)
+	}
 }

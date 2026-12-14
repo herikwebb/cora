@@ -81,20 +81,18 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 	}
 	contents := []byte(value)
 	fields, err := geminiReportObject(contents, "report", []string{
-		"schema_version", "verdict", "context_complete", "summary", "findings", "reviewed_paths", "omitted_paths", "residual_risks",
-	}, []string{"reassessments"}, "reassessments")
+		"schema_version", "verdict", "context_complete", "summary", "findings", "reassessments", "reviewed_paths", "omitted_paths", "residual_risks",
+	}, []string{"reassessments"})
 	if err != nil {
 		return model.ReviewReport{}, err
 	}
-	if raw := fields["reassessments"]; raw != nil {
-		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return model.ReviewReport{}, fmt.Errorf("invalid reassessments: %w", err)
-		}
-		for i, item := range items {
-			if _, err := geminiReportObject(item, fmt.Sprintf("reassessments[%d]", i), []string{"finding_id", "status", "evidence"}, nil); err != nil {
-				return model.ReviewReport{}, err
-			}
+	var items []json.RawMessage
+	if err := json.Unmarshal(fields["reassessments"], &items); err != nil {
+		return model.ReviewReport{}, fmt.Errorf("invalid reassessments: %w", err)
+	}
+	for i, item := range items {
+		if _, err := geminiReportObject(item, fmt.Sprintf("reassessments[%d]", i), []string{"finding_id", "status", "evidence"}, nil); err != nil {
+			return model.ReviewReport{}, err
 		}
 	}
 	for _, field := range []string{"reviewed_paths", "omitted_paths", "residual_risks"} {
@@ -109,8 +107,8 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 	for index, raw := range findings {
 		location := fmt.Sprintf("findings[%d]", index)
 		finding, err := geminiReportObject(raw, location, []string{
-			"id", "severity", "confidence", "file", "line", "claim", "evidence", "suggested_fix", "disposition", "reachability",
-		}, []string{"disposition", "reachability"}, "change_relation")
+			"id", "severity", "confidence", "change_relation", "file", "line", "claim", "evidence", "suggested_fix", "disposition", "reachability",
+		}, []string{"disposition", "reachability"})
 		if err != nil {
 			return model.ReviewReport{}, err
 		}
@@ -139,6 +137,10 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 		return model.ReviewReport{}, err
 	}
 	for index, finding := range report.Findings {
+		// Only historical reports and checkpoints may lack a classification.
+		if finding.ChangeRelation == "" {
+			return model.ReviewReport{}, fmt.Errorf("finding %d has an empty change_relation", index)
+		}
 		if finding.Line < 0 {
 			return model.ReviewReport{}, fmt.Errorf("finding %d has a negative line", index)
 		}
@@ -149,11 +151,8 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 	return report, nil
 }
 
-func geminiReportObject(contents []byte, location string, required, nullable []string, optional ...string) (map[string]json.RawMessage, error) {
+func geminiReportObject(contents []byte, location string, required, nullable []string) (map[string]json.RawMessage, error) {
 	allowed := make(map[string]bool, len(required))
-	for _, field := range optional {
-		allowed[field] = true
-	}
 	for _, field := range required {
 		allowed[field] = true
 	}

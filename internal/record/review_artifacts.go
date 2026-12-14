@@ -78,6 +78,9 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	if isWebCollection && !manifest.FinishedAt.IsZero() && manifest.DecisionHash == "" {
 		return errors.New("finished web evidence record is missing its decision hash")
 	}
+	if manifest.FollowUp != nil && !manifest.FinishedAt.IsZero() && manifest.DecisionHash == "" {
+		return errors.New("finished follow-up record is missing its decision hash")
+	}
 	if manifest.DecisionHash != "" {
 		artifacts = append(artifacts, struct {
 			name string
@@ -172,6 +175,10 @@ func validateDecisionBinding(run Run, manifest model.Manifest) error {
 		decision.BaseSHA != manifest.Target.BaseSHA || decision.HeadSHA != manifest.Target.HeadSHA ||
 		decision.DiffHash != manifest.Target.DiffHash || decision.StrictPolicy != manifest.StrictPolicy {
 		return errors.New("recorded decision is not bound to its manifest and exact target")
+	}
+	if (manifest.FollowUp == nil) != (decision.FollowUp == nil) ||
+		(manifest.FollowUp != nil && (manifest.FollowUp.RunID == "" || manifest.FollowUp.RunID != decision.FollowUp.RunID)) {
+		return errors.New("recorded decision and manifest disagree on the follow-up source")
 	}
 	return nil
 }

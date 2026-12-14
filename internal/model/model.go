@@ -18,14 +18,15 @@ const (
 )
 
 type Target struct {
-	Mode        string `json:"mode"`
-	BaseRef     string `json:"base_ref,omitempty"`
-	HeadRef     string `json:"head_ref,omitempty"`
-	BaseSHA     string `json:"base_sha"`
-	HeadSHA     string `json:"head_sha"`
-	DiffHash    string `json:"diff_hash"`
-	Dirty       bool   `json:"dirty"`
-	Finalizable bool   `json:"finalizable"`
+	Mode                string `json:"mode"`
+	BaseRef             string `json:"base_ref,omitempty"`
+	HeadRef             string `json:"head_ref,omitempty"`
+	BaseSHA             string `json:"base_sha"`
+	HeadSHA             string `json:"head_sha"`
+	DiffHash            string `json:"diff_hash"` // SHA-256 of the exact target.diff bytes.
+	WorktreeFingerprint string `json:"worktree_fingerprint,omitempty"`
+	Dirty               bool   `json:"dirty"`
+	Finalizable         bool   `json:"finalizable"`
 }
 
 const (

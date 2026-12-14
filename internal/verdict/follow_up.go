@@ -18,22 +18,28 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		Resolved: []model.FindingComparison{}, Unresolved: []model.FindingComparison{},
 		Unverified: []model.FindingComparison{}, New: []model.ConsolidatedFinding{},
 	}
-	matched := make(map[string]bool)
+	links, matched := matchFollowUp(prior.Findings, current)
 	for _, old := range prior.Findings {
 		entry := model.FindingComparison{Previous: old, Assessments: make(map[string]model.Reassessment)}
 		allResolved := true
 		for _, reviewer := range reviewers {
+			// Targeted passes do not reassess the full history, even when
+			// deferred or unable to complete.
+			if isTargetedSecurityReviewer(reviewer) || reviewer.Reviewer == "claude-escalation" {
+				continue
+			}
 			r := reviewer.Report
 			if reviewer.Status != "completed" || r == nil || !r.ContextComplete || r.Verdict == "abstain" {
 				allResolved = false
 				continue
 			}
-			// Targeted security and adjudication passes have narrower scopes.
-			if isTargetedSecurityReviewer(reviewer) || reviewer.Reviewer == "claude-escalation" {
-				continue
-			}
 			for _, item := range r.Reassessments {
 				if item.FindingID == old.ID {
+					// A provider may have used its own finding ID. Preserve
+					// the report and qualify only the unlinked assessment.
+					if item.Status == "unresolved" && !slices.ContainsFunc(r.Findings, func(f model.Finding) bool { return f.ID == item.FindingID }) {
+						item.Status = "uncertain"
+					}
 					entry.Assessments[reviewer.Reviewer] = item
 				}
 			}
@@ -42,12 +48,23 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 				allResolved = false
 			}
 		}
-		entry.CurrentID = matchFollowUp(old, current)
+		ids := links[old.ID]
 		switch {
-		case entry.CurrentID != "":
-			matched[entry.CurrentID] = true
+		case len(ids) > 0:
+			entry.CurrentID, entry.AdditionalCurrentIDs = ids[0], ids[1:]
 			report.Unresolved = append(report.Unresolved, entry)
-		case slices.ContainsFunc(prior.AcceptedDesigns, func(d model.DesignDecision) bool { return d.FindingID == old.ID }):
+			for i, decision := range prior.AcceptedDesigns {
+				if decision.AppliesTo(old.ID) {
+					updated := &report.AcceptedDesigns[i]
+					updated.LinkedIDs = slices.Clone(updated.LinkedIDs)
+					for _, id := range ids {
+						if !updated.AppliesTo(id) {
+							updated.LinkedIDs = append(updated.LinkedIDs, id)
+						}
+					}
+				}
+			}
+		case slices.ContainsFunc(prior.AcceptedDesigns, func(d model.DesignDecision) bool { return d.AppliesTo(old.ID) }):
 			// A human choice has its own category and never proves a fix.
 		case allResolved && len(entry.Assessments) > 0:
 			report.Resolved = append(report.Resolved, entry)
@@ -63,20 +80,38 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	return report
 }
 
-func matchFollowUp(old model.ConsolidatedFinding, current []model.ConsolidatedFinding) string {
-	// A reviewer can preserve the previous CORA ID even across moves and
-	// rewording. Local provider IDs such as "F1" can repeat across runs.
-	var moved []string
+// Link every explicit reference before trying to infer line moves. Different
+// reviewers may trace a single old issue to separate locations in this run.
+func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]string, map[string]bool) {
+	links := make(map[string][]string)
+	matched := make(map[string]bool)
+	for _, old := range previous {
+		for _, f := range current {
+			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) || slices.Contains(f.SourceIDs, old.ID) {
+				links[old.ID] = append(links[old.ID], f.ID)
+				matched[f.ID] = true
+			}
+		}
+	}
+	type key struct{ file, claim string }
+	left, right := make(map[key][]string), make(map[key][]string)
+	for _, old := range previous {
+		if len(links[old.ID]) == 0 {
+			k := key{old.File, normalizedText(old.Claim)}
+			left[k] = append(left[k], old.ID)
+		}
+	}
 	for _, f := range current {
-		if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) || slices.Contains(f.SourceIDs, old.ID) {
-			return f.ID
-		}
-		if f.File == old.File && normalizedText(f.Claim) == normalizedText(old.Claim) {
-			moved = append(moved, f.ID)
+		if !matched[f.ID] {
+			k := key{f.File, normalizedText(f.Claim)}
+			right[k] = append(right[k], f.ID)
 		}
 	}
-	if len(moved) == 1 {
-		return moved[0]
+	for k, ids := range left {
+		if k.claim != "" && len(ids) == 1 && len(right[k]) == 1 {
+			links[ids[0]] = right[k]
+			matched[right[k][0]] = true
+		}
 	}
-	return ""
+	return links, matched
 }

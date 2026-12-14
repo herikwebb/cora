@@ -31,9 +31,61 @@ func TestFollowUpResolutionRequiresExplicitCompleteAgreement(t *testing.T) {
 			}
 		})
 	}
-	reviewers := []model.ReviewerResult{resolved("claude"), resolved("codex")}
+	reviewers := []model.ReviewerResult{
+		resolved("claude"), resolved("codex"),
+		{Reviewer: "claude-security", Status: "deferred"},
+		{Reviewer: "claude-escalation", Status: "incomplete"},
+	}
 	if report := CompareFollowUp(prior, nil, reviewers); len(report.Resolved) != 1 || len(report.Resolved[0].Assessments) != 2 {
 		t.Fatalf("comparison = %#v", report)
+	}
+}
+
+func TestUnlinkedReassessmentIsUncertainOnlyInComparison(t *testing.T) {
+	prior := &model.FollowUpContext{Findings: []model.ConsolidatedFinding{{ID: "old", Claim: "Previous claim"}}}
+	r := completedReview("codex", "request_changes")
+	r.Report.Findings = []model.Finding{blockingFinding("F1")}
+	r.Report.Reassessments = []model.Reassessment{{FindingID: "old", Status: "unresolved", Evidence: "Still reproducible"}}
+	current := BlockingCandidates([]model.ReviewerResult{r})
+	report := CompareFollowUp(prior, current, []model.ReviewerResult{r})
+	if len(report.Unverified) != 1 || report.Unverified[0].Assessments["codex"].Status != "uncertain" ||
+		len(report.New) != 1 || r.Report.Reassessments[0].Status != "unresolved" {
+		t.Fatalf("comparison = %+v, original = %+v", report, r.Report)
+	}
+}
+
+func TestFollowUpReservesExplicitLinksBeforeMatchingMovedClaims(t *testing.T) {
+	prior := &model.FollowUpContext{Findings: []model.ConsolidatedFinding{
+		{ID: "first", File: "app.go", Line: 10, Claim: "Missing timeout"},
+		{ID: "second", File: "app.go", Line: 100, Claim: "Missing timeout"},
+	}}
+	reviewer := completedReview("codex", "approve")
+	reviewer.Report.Reassessments = []model.Reassessment{{FindingID: "first", Status: "resolved", Evidence: "Timeout added at line 10"}}
+	current := []model.ConsolidatedFinding{prior.Findings[1]}
+	report := CompareFollowUp(prior, current, []model.ReviewerResult{reviewer})
+	if len(report.Resolved) != 1 || report.Resolved[0].Previous.ID != "first" || len(report.Unresolved) != 1 || report.Unresolved[0].CurrentID != "second" {
+		t.Fatalf("explicit match duplicated: %+v", report)
+	}
+	current[0].ID = "unknown"
+	report = CompareFollowUp(prior, current, nil)
+	if len(report.Unverified) != 2 || len(report.New) != 1 || len(report.Unresolved) != 0 {
+		t.Fatalf("ambiguous claims linked: %+v", report)
+	}
+}
+
+func TestFollowUpLinksEveryCurrentLocationOfAcceptedDesign(t *testing.T) {
+	prior := &model.FollowUpContext{Findings: []model.ConsolidatedFinding{{ID: "old"}}, AcceptedDesigns: []model.DesignDecision{{FindingID: "old"}}}
+	current := []model.ConsolidatedFinding{
+		{ID: "a", File: "source.go", SourceIDs: []string{"old"}},
+		{ID: "b", File: "sink.go", SourceIDs: []string{"old"}},
+	}
+	report := CompareFollowUp(prior, current, nil)
+	if len(report.Unresolved) != 1 || report.Unresolved[0].CurrentID != "a" || len(report.Unresolved[0].AdditionalCurrentIDs) != 1 ||
+		report.Unresolved[0].AdditionalCurrentIDs[0] != "b" || len(report.New) != 0 {
+		t.Fatalf("missing explicit links: %+v", report)
+	}
+	if !report.AcceptedDesigns[0].AppliesTo("a") || !report.AcceptedDesigns[0].AppliesTo("b") || len(prior.AcceptedDesigns[0].LinkedIDs) != 0 {
+		t.Fatalf("incorrect decision lineage: %+v", report.AcceptedDesigns)
 	}
 }
 

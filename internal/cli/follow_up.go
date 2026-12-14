@@ -57,7 +57,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 		if i < 0 {
 			return nil, fmt.Errorf("finding %q is absent from run %s", id, decision.RunID)
 		}
-		if slices.ContainsFunc(history.AcceptedDesigns, func(d model.DesignDecision) bool { return d.FindingID == id }) {
+		if slices.ContainsFunc(history.AcceptedDesigns, func(d model.DesignDecision) bool { return d.AppliesTo(id) }) {
 			return nil, fmt.Errorf("a design decision for %s is already recorded", id)
 		}
 		history.AcceptedDesigns = append(history.AcceptedDesigns, model.DesignDecision{
@@ -80,8 +80,8 @@ func printFollowUp(w io.Writer, report *model.FollowUpReport) {
 		for _, item := range group.items {
 			old := item.Previous
 			fmt.Fprintf(w, "    %s %s:%d %s", old.ID, old.File, old.Line, old.Claim)
-			if item.CurrentID != "" && item.CurrentID != old.ID {
-				fmt.Fprintf(w, " (now %s)", item.CurrentID)
+			if item.CurrentID != "" && (item.CurrentID != old.ID || len(item.AdditionalCurrentIDs) > 0) {
+				fmt.Fprintf(w, " (now %s)", strings.Join(append([]string{item.CurrentID}, item.AdditionalCurrentIDs...), ", "))
 			}
 			fmt.Fprintln(w)
 			for _, reviewer := range slices.Sorted(maps.Keys(item.Assessments)) {

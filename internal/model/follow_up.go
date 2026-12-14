@@ -1,5 +1,7 @@
 package model
 
+import "slices"
+
 // Reassessment is a reviewer's explicit recheck of a prior consolidated ID.
 type Reassessment struct {
 	FindingID string `json:"finding_id"`
@@ -8,10 +10,15 @@ type Reassessment struct {
 }
 
 type DesignDecision struct {
-	RunID     string `json:"run_id"`
-	FindingID string `json:"finding_id"`
-	Claim     string `json:"claim"`
-	Reason    string `json:"reason"`
+	RunID     string   `json:"run_id"`
+	FindingID string   `json:"finding_id"`
+	LinkedIDs []string `json:"linked_ids,omitempty"`
+	Claim     string   `json:"claim"`
+	Reason    string   `json:"reason"`
+}
+
+func (d DesignDecision) AppliesTo(id string) bool {
+	return d.FindingID == id || slices.Contains(d.LinkedIDs, id)
 }
 
 // FollowUpContext freezes the historical input separately from exact-diff
@@ -24,9 +31,10 @@ type FollowUpContext struct {
 }
 
 type FindingComparison struct {
-	Previous    ConsolidatedFinding     `json:"previous"`
-	CurrentID   string                  `json:"current_id,omitempty"`
-	Assessments map[string]Reassessment `json:"assessments,omitempty"`
+	Previous             ConsolidatedFinding     `json:"previous"`
+	CurrentID            string                  `json:"current_id,omitempty"`
+	AdditionalCurrentIDs []string                `json:"additional_current_ids,omitempty"`
+	Assessments          map[string]Reassessment `json:"assessments,omitempty"`
 }
 
 type FollowUpReport struct {
