@@ -286,6 +286,48 @@ func TestClaudeFinalizerReceivesOnlyRemainingWholeReviewBudget(t *testing.T) {
 	}
 }
 
+func TestClaudeReviewPreservesQuotaResetOnIncompleteOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	for _, tc := range []struct {
+		name, stdout string
+		delay        time.Duration
+	}{
+		{"empty", "", 2 * time.Minute},
+		{"truncated", `{"type":"result","structured_output":`, 2 * time.Minute},
+		{"structured error takes precedence", `{"type":"result","is_error":true,"errors":["session limit reached, retry in 5m"]}`, 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			command := filepath.Join(work, "claude")
+			script := `#!/bin/sh
+case "$1" in
+  --version) echo test; exit 0 ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit 0 ;;
+esac
+cat >/dev/null
+printf '%s' '` + tc.stdout + `'
+echo 'session limit reached, retry in 2m' >&2
+exit 1
+`
+			if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			claude := Claude{Config: config.Reviewer{Command: command, Model: "opus", MaxTurns: 5, FinalizationTurns: 2}}
+			start := time.Now()
+			result := claude.Review(context.Background(), Request{
+				WorkDir: work, RuntimeDir: t.TempDir(), RecoveryDir: t.TempDir(), RunDir: t.TempDir(),
+				Schema: []byte(`{"type":"object"}`), Prompt: "review", Timeout: 5 * time.Second,
+			})
+			if result.FailureKind != "quota" || !result.Retryable || result.RetryAt == nil ||
+				result.RetryAt.Before(start.Add(tc.delay)) || result.RetryAt.After(time.Now().Add(tc.delay)) {
+				t.Fatalf("quota retry metadata = %+v", result)
+			}
+		})
+	}
+}
+
 func TestClaudeReviewUsesReservedTurnsInToolsDisabledFinalizer(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
