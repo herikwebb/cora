@@ -422,3 +422,17 @@ func TestNormalizeRemoteIdentityRemovesCredentialsAndGitSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestCloneIgnoresUnresolvableOwnershipException(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	cfg := filepath.Join(t.TempDir(), "global")
+	writeGitFile(t, cfg, "[safe]\n    directory = ~absent-cora-test-fixture-363173/foo\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	head := gitTestOutput(t, root, "rev-parse", "HEAD")
+	workspace, err := (Repo{Root: root}).createDisposableClone(ctx, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Close(ctx)
+}

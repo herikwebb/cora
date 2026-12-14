@@ -177,9 +177,15 @@ func (r Repo) createTemporaryWorkspace(ctx context.Context, headSHA string) (Wor
 // local clone. Query from the same directory Git would use for clone. Keep
 // empty entries (resets) and expand home paths before changing HOME.
 func (r Repo) isolatedClone(ctx context.Context, dir string, env []string, dest string, options ...string) error {
-	out, stderr, result := gitCapture(ctx, dir, nil, "config", "--show-scope", "--null", "--path", "--get-all", "safe.directory")
-	if result.Err != nil && result.ExitCode != 1 { // No configured value exits 1.
-		return fmt.Errorf("read Git ownership settings: %s", firstGitError(string(stderr), result.Err))
+	out, _, result := gitCapture(ctx, dir, nil, "config", "--show-scope", "--null", "--path", "--get-all", "safe.directory")
+	if result.Err != nil {
+		// Git may fail to expand an unrelated ~user entry. Discard even
+		// partial output in case it omitted a reset. Git will still enforce
+		// ownership without exceptions on the isolated clone.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		out = nil
 	}
 	var args []string
 	for len(out) > 0 {
