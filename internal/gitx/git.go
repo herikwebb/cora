@@ -537,16 +537,11 @@ func (r Repo) renderWorkingTreeDiff(ctx context.Context, baseSHA string, environ
 	if err != nil {
 		return nil, fmt.Errorf("list untracked files: %w", err)
 	}
-	untracked := splitNUL(untrackedRaw)
-	sort.Strings(untracked)
-	for _, name := range untracked {
-		fileDiff, stderr, commandResult := gitCapture(ctx, r.Root, nil, "diff", "--no-index", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null", name)
-		if commandResult.Err != nil && commandResult.ExitCode != 1 {
-			return nil, fmt.Errorf("render untracked file %s: %s", name, firstGitError(string(stderr), commandResult.Err))
-		}
-		diff = append(diff, fileDiff...)
+	untracked, err := r.untrackedDiff(ctx, splitNUL(untrackedRaw))
+	if err != nil {
+		return nil, fmt.Errorf("render untracked files: %w", err)
 	}
-	return diff, nil
+	return append(diff, untracked...), nil
 }
 
 // ChangedPaths returns the repository-relative paths represented by a target.

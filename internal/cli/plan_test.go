@@ -243,6 +243,8 @@ func TestBuildUncommittedPlanDoesNotRefreshGitIndex(t *testing.T) {
 	gitCLI(t, root, "config", "user.name", "CORA Test")
 	gitCLI(t, root, "config", "user.email", "cora@example.invalid")
 	writeCLIFile(t, filepath.Join(root, "clean.txt"), "clean\n")
+	writeCLIFile(t, filepath.Join(root, ".gitattributes"), "untracked.txt filter=observe\n")
+	gitCLI(t, root, "config", "filter.observe.clean", "tee observed.txt")
 	gitCLI(t, root, "add", ".")
 	gitCLI(t, root, "commit", "-m", "chore: initialize base")
 	writeCLIFile(t, filepath.Join(root, "untracked.txt"), "review me\n")
@@ -269,6 +271,12 @@ func TestBuildUncommittedPlanDoesNotRefreshGitIndex(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("uncommitted read-only plan refreshed or rewrote the Git index")
+	}
+	if _, err := os.Stat(filepath.Join(root, "observed.txt")); !os.IsNotExist(err) {
+		t.Fatalf("uncommitted plan ran the untracked file's clean filter: %v", err)
+	}
+	if ok, err := repo.VerifyTarget(ctx, plan.Target); err != nil || !ok {
+		t.Fatalf("planned target no longer verifies: %v, %v", ok, err)
 	}
 	if plan.Target.Mode != "uncommitted" || !slices.Contains(plan.ChangedPaths, "untracked.txt") {
 		t.Fatalf("uncommitted plan = %#v, paths=%v", plan.Target, plan.ChangedPaths)
