@@ -305,7 +305,18 @@ available.
 An external CI or test operator can supply a passing attestation using
 repeatable `--validation-evidence PATH` flags. First use `cora plan --json` to
 obtain `repository_identity`, `target.base_sha`, `target.head_sha`, and
-`target.diff_hash`. Create a JSON file for that exact target:
+`target.diff_hash`. This hash is the SHA-256 of the exact bytes in `target.diff`,
+including binary and untracked changes. For `--uncommitted`, CORA separately
+checks `target.worktree_fingerprint` to detect changes to the index even when
+the patch is identical. Working-tree reviews remain advisory.
+
+The checksum includes a separator before untracked additions. CORA uses it
+to preserve their literal bytes in reviewer and validation clones, including
+line endings and encodings. Tracked changes retain Git's checkout conversions.
+Removing a file from the index while leaving identical contents and mode on
+disk produces no reviewable change for that file.
+
+Create a JSON file for that exact target:
 
 ```json
 {

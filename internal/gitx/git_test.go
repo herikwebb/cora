@@ -2,11 +2,14 @@ package gitx
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveTargetsAndVerifyFingerprint(t *testing.T) {
@@ -104,6 +107,105 @@ func TestResolveTargetsAndVerifyFingerprint(t *testing.T) {
 	valid, err = repo.VerifyTarget(ctx, worktree)
 	if err != nil || valid {
 		t.Fatalf("changed worktree should invalidate fingerprint: %v, %v", valid, err)
+	}
+}
+
+func TestUncommittedRejectsStagedEditsUndoneInWorkingTree(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo := Repo{Root: root}
+	app := filepath.Join(root, "app.txt")
+	writeGitFile(t, app, "staged edit\n")
+	gitTest(t, root, "add", "app.txt")
+	opts := TargetOptions{Uncommitted: true}
+	target, err := repo.ResolveTarget(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGitFile(t, app, "base\n")
+	if _, err := repo.ResolveTarget(ctx, opts); err == nil || !strings.Contains(err.Error(), "no net patch") {
+		t.Fatalf("expected empty net patch to be rejected, got %v", err)
+	}
+	if valid, err := repo.VerifyTarget(ctx, target); err != nil || valid {
+		t.Fatalf("expected previous patch to be stale, got %v, %v", valid, err)
+	}
+}
+
+func TestUncommittedPrivateIndexPreservesRacyTimestamp(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	gitTest(t, root, "config", "core.trustctime", "false")
+	gitTest(t, root, "config", "core.checkStat", "minimal")
+	app := filepath.Join(root, "app.txt")
+	// Simulate an edit within the filesystem timestamp granularity. Git
+	// checks file contents when the cached stat and index times coincide.
+	stamp := time.Unix(1700000000, 0)
+	setTime := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGitFile(t, app, "staged\n")
+	setTime(app)
+	gitTest(t, root, "add", "app.txt")
+	writeGitFile(t, app, "edited\n")
+	setTime(app)
+	setTime(filepath.Join(root, ".git", "index"))
+
+	repo, err := Discover(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := repo.ResolveTarget(ctx, TargetOptions{Uncommitted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := repo.ReviewDiff(ctx, target)
+	want := gitTestOutput(t, root, "--no-optional-locks", "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
+	if err != nil || !strings.Contains(string(patch), "+edited\n") || strings.TrimSpace(string(patch)) != want {
+		t.Fatalf("working-tree patch = %s, %v; want %s", patch, err, want)
+	}
+}
+
+func TestUncommittedPatchChecksumAndIndexDrift(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo, err := Discover(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "app.txt")
+	writeGitFile(t, file, "first staged version\n")
+	gitTest(t, root, "add", "app.txt")
+	writeGitFile(t, file, "unstaged\n")
+	writeGitFile(t, filepath.Join(root, "new file.bin"), "\x00\x01\xff")
+	opts := TargetOptions{Uncommitted: true}
+	target, err := repo.ResolveTarget(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := repo.ReviewDiff(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256(diff)); target.DiffHash != want {
+		t.Fatalf("diff_hash = %s, want target.diff SHA-256 %s", target.DiffHash, want)
+	}
+	if ok, err := repo.VerifyTarget(ctx, target); err != nil || !ok {
+		t.Fatalf("unchanged target = %v, %v", ok, err)
+	}
+
+	// Same patch, same porcelain status codes, different staged blob.
+	writeGitFile(t, file, "second staged version\n")
+	gitTest(t, root, "add", "app.txt")
+	writeGitFile(t, file, "unstaged\n")
+	next, err := repo.ResolveTarget(ctx, opts)
+	if err != nil || next.DiffHash != target.DiffHash {
+		t.Fatalf("same patch = %#v, %v", next, err)
+	}
+	if ok, err := repo.VerifyTarget(ctx, target); err != nil || ok {
+		t.Fatalf("index drift = %v, %v", ok, err)
 	}
 }
 
@@ -318,5 +420,46 @@ func TestNormalizeRemoteIdentityRemovesCredentialsAndGitSuffix(t *testing.T) {
 		if got := normalizeRemoteIdentity(remote); got != want {
 			t.Errorf("normalizeRemoteIdentity(%q) = %q, want %q", remote, got, want)
 		}
+	}
+}
+
+func TestCloneIgnoresUnresolvableOwnershipException(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	cfg := filepath.Join(t.TempDir(), "global")
+	writeGitFile(t, cfg, "[safe]\n    directory = ~absent-cora-test-fixture-363173/foo\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	head := gitTestOutput(t, root, "rev-parse", "HEAD")
+	workspace, err := (Repo{Root: root}).createDisposableClone(ctx, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Close(ctx)
+}
+
+func TestAutoFixRejectsIndexOnlyRemovalOfUnchangedFile(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	base := gitTestOutput(t, root, "rev-parse", "HEAD")
+	gitTest(t, root, "switch", "-c", "feature")
+	writeGitFile(t, filepath.Join(root, "feat.txt"), "addition\n")
+	gitTest(t, root, "add", "feat.txt")
+	gitTest(t, root, "commit", "-m", "test(git): add a feature file")
+	head := gitTestOutput(t, root, "rev-parse", "HEAD")
+	repo := Repo{Root: root}
+	target, err := repo.ResolveAutoFixTarget(ctx, "main", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, root, "rm", "--cached", "app.txt")
+	if valid, err := repo.VerifyTarget(ctx, target); valid || err == nil || !strings.Contains(err.Error(), "Git index") {
+		t.Fatalf("accepted auto-fix after staged deletion: valid=%v err=%v", valid, err)
+	}
+	if _, err := repo.ResolveAutoFixTarget(ctx, "main", base, head); err == nil || !strings.Contains(err.Error(), "Git index") {
+		t.Fatalf("resolved an auto-fix target after staged deletion: %v", err)
+	}
+	gitTest(t, root, "restore", "--staged", "app.txt")
+	if valid, err := repo.VerifyTarget(ctx, target); !valid || err != nil {
+		t.Fatalf("restoring the index did not restore the target: valid=%v err=%v", valid, err)
 	}
 }
