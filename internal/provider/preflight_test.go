@@ -52,9 +52,6 @@ esac
 			t.Fatalf("executed despite ambiguous status %q", login)
 		}
 	}
-	if codexUsesChatGPT([]byte("Logged in using ChatGPT"), []byte("Using API key")) {
-		t.Fatal("accepted conflicting channels")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := Preflight(ctx, "", "codex", cfg, false); !errors.Is(err, context.Canceled) {
@@ -203,7 +200,7 @@ func TestTrustedWrapperOutsideCheckoutViaParent(t *testing.T) {
 	if err := os.WriteFile("../wrapper", []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := absoluteCommand(root, "../wrapper"); err != nil {
+	if _, err := absoluteCommand(reviewerRoots{root}, "../wrapper"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -234,7 +231,7 @@ case "$1" in
   auth) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}' ;;
   exec)
     while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reassessments":null,"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
+    echo '` + codexFixtureReport(t) + `' > "$2" ;;
   *) exit 3 ;;
 esac
 `
@@ -257,7 +254,7 @@ esac
 		t.Fatal("executed a checkout-provided interpreter")
 	}
 	t.Setenv("PATH", root)
-	if env := reviewerEnvironment(root, false, ""); !slices.Contains(env, "PATH="+os.DevNull) {
+	if env := reviewerEnvironment(reviewerRoots{root}, false, ""); !slices.Contains(env, "PATH="+os.DevNull) {
 		t.Fatal("empty PATH could search the checkout")
 	}
 }

@@ -149,7 +149,7 @@ func TestRunTerminatesProcessGroupOnTimeout(t *testing.T) {
 		StdoutPath: filepath.Join(t.TempDir(), "stdout"),
 		StderrPath: filepath.Join(t.TempDir(), "stderr"),
 	})
-	if result.Err == nil || !strings.Contains(result.Err.Error(), "timed out") {
+	if !result.Started || result.Err == nil || !strings.Contains(result.Err.Error(), "timed out") {
 		t.Fatalf("expected timeout, got %#v", result)
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
@@ -213,7 +213,7 @@ func TestCaptureInputDoesNotStartWithCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	stdout, stderr, result := CaptureInput(ctx, "sh", "", ReviewerEnvironment(false), []byte("ignored"), "-c", "printf should-not-run")
-	if !errors.Is(result.Err, context.Canceled) || len(stdout) != 0 || len(stderr) != 0 {
+	if result.Started || !errors.Is(result.Err, context.Canceled) || len(stdout) != 0 || len(stderr) != 0 {
 		t.Fatalf("pre-canceled capture = stdout %q stderr %q result %#v", stdout, stderr, result)
 	}
 }

@@ -48,7 +48,7 @@ func TestClaudeUltracodeRejectsUnsupportedCLIBeforeAuthentication(t *testing.T) 
 	for _, version := range []string{"2.1.204 (Claude Code)", "unknown"} {
 		t.Run(version, func(t *testing.T) {
 			directory := t.TempDir()
-			command := filepath.Join(directory, "claude")
+			command := filepath.Join(t.TempDir(), "claude")
 			script := `#!/bin/sh
 printf '%s\n' "$1" >> invocations
 if [ "$1" = "--version" ]; then cat version.txt; exit 0; fi
@@ -90,7 +90,7 @@ func TestClaudeUltracodeReviewKeepsFinalizationIsolated(t *testing.T) {
 	} {
 		t.Run(test.reviewer, func(t *testing.T) {
 			directory := t.TempDir()
-			command := filepath.Join(directory, "claude")
+			command := filepath.Join(t.TempDir(), "claude")
 			script := `#!/bin/sh
 if [ "$1" = "--version" ]; then echo '2.1.282 (Claude Code)'; exit 0; fi
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
