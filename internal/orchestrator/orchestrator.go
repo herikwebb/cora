@@ -171,7 +171,7 @@ func (r Runner) runWithReviewContext(parent context.Context, repo gitx.Repo, tar
 	if err != nil {
 		return model.Decision{}, err
 	}
-	if target.Mode != "uncommitted" && hashBytes(diff) != target.DiffHash {
+	if hashBytes(diff) != target.DiffHash {
 		return model.Decision{}, errors.New("review target changed while its exact patch was being captured")
 	}
 	if err := record.WriteFile(diffPath, diff); err != nil {
