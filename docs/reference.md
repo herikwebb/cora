@@ -59,8 +59,12 @@ Claude.ai subscription authentication by default.
 For the default `codex` command, reviews and auto-fix compare the first executable
 on `PATH` with the CLIs bundled in ChatGPT.app and Codex.app in `/Applications`
 and `~/Applications`. CORA prefers a CLI that lists the configured model and
-effort, then the newest version. Ties favor `PATH`. Use a full path or a custom
+effort, then the newest version, including prerelease order. Equal versions and
+ties with an unrecognized version favor `PATH`. Use a full path or a custom
 command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
+A pinned wrapper that rejects or times out on `--version` must still pass the
+login check. Its version and model support stay unknown. If every automatically
+discovered CLI fails its version check, CORA reports the last failure.
 Review progress and `cora show` include the selected executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with

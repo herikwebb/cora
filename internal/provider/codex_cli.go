@@ -11,11 +11,11 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	processx "github.com/herikwebb/cora/internal/process"
+	"golang.org/x/mod/semver"
 )
 
 type cliStatus struct {
@@ -66,22 +66,16 @@ func codexCandidates(command string, bundles []string) ([]string, error) {
 	return paths, nil
 }
 
-var codexVersionPattern = regexp.MustCompile(`^codex-cli (\d+)\.(\d+)\.(\d+)\b`)
-
-func codexVersion(version string) []int {
-	match := codexVersionPattern.FindStringSubmatch(version)
-	if match == nil {
-		return nil
+func codexVersion(version string) string {
+	fields := strings.Fields(version)
+	if len(fields) < 2 || fields[0] != "codex-cli" || strings.Count(fields[1], ".") < 2 {
+		return ""
 	}
-	var numbers []int
-	for _, part := range match[1:] {
-		n, err := strconv.Atoi(part)
-		if err != nil {
-			return nil
-		}
-		numbers = append(numbers, n)
+	v := "v" + fields[1]
+	if !semver.IsValid(v) {
+		return ""
 	}
-	return numbers
+	return v
 }
 
 func codexModelSupport(ctx context.Context, path, dir string, env []string, model, effort string) string {
@@ -95,10 +89,8 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 	data, _, result := processx.Capture(ctx, path, dir, env, "debug", "models", "--bundled")
 	var catalog struct {
 		Models []struct {
-			Slug   string `json:"slug"`
-			Levels []struct {
-				Effort string `json:"effort"`
-			} `json:"supported_reasoning_levels"`
+			Slug   string            `json:"slug"`
+			Levels []json.RawMessage `json:"supported_reasoning_levels"`
 		} `json:"models"`
 	}
 	if result.Err != nil || json.Unmarshal(data, &catalog) != nil || len(catalog.Models) == 0 {
@@ -111,13 +103,21 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 		if effort == "" {
 			return "supported"
 		}
-		if len(entry.Levels) == 0 {
-			return "unknown"
-		}
-		for _, level := range entry.Levels {
+		complete := len(entry.Levels) > 0
+		for _, raw := range entry.Levels {
+			var level struct {
+				Effort string `json:"effort"`
+			}
+			if json.Unmarshal(raw, &level) != nil || strings.TrimSpace(level.Effort) == "" {
+				complete = false
+				continue
+			}
 			if level.Effort == effort {
 				return "supported"
 			}
+		}
+		if !complete {
+			return "unknown"
 		}
 		return "unsupported"
 	}
@@ -125,9 +125,10 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 	return "unlisted"
 }
 
-func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string) (cliStatus, error) {
+func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string, pinned bool) (cliStatus, error) {
 	var selected cliStatus
-	var newest []int
+	var newest string
+	var versionErr error
 	rank := map[string]int{"supported": 3, "unknown": 2, "unlisted": 2, "unsupported": 1}
 	for _, path := range paths {
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -137,21 +138,27 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 			return selected, err
 		}
 		if result.Err != nil {
+			// An explicitly selected wrapper may only support login and
+			// exec. Never skip its login check or ignore caller cancellation.
+			if pinned && (result.ExitCode > 0 || errors.Is(result.Err, context.DeadlineExceeded)) {
+				return cliStatus{Tool: path, ModelSupport: "unknown"}, nil
+			}
+			versionErr = fmt.Errorf("could not run Codex --version with %s: %w", path, result.Err)
 			continue
 		}
 		candidate := cliStatus{Tool: path, ToolVersion: strings.TrimSpace(string(out)), ModelSupport: "unknown"}
 		version := codexVersion(candidate.ToolVersion)
 		// Avoid invoking additional subcommands on unrecognized wrappers.
-		if version != nil {
+		if version != "" {
 			candidate.ModelSupport = codexModelSupport(ctx, path, dir, env, model, effort)
 		}
 		if rank[candidate.ModelSupport] > rank[selected.ModelSupport] ||
-			(rank[candidate.ModelSupport] == rank[selected.ModelSupport] && slices.Compare(version, newest) > 0) {
+			(rank[candidate.ModelSupport] == rank[selected.ModelSupport] && newest != "" && semver.Compare(version, newest) > 0) {
 			selected, newest = candidate, version
 		}
 	}
 	if selected.Tool == "" {
-		return cliStatus{Tool: paths[0], ModelSupport: "unknown"}, fmt.Errorf("could not run Codex --version with %s", strings.Join(paths, ", "))
+		return cliStatus{Tool: paths[0], ModelSupport: "unknown"}, versionErr
 	}
 	if selected.ModelSupport == "unsupported" {
 		return selected, fmt.Errorf("%s (%s) does not list effort %q for model %q; update Codex or select a supported effort", selected.Tool, selected.ToolVersion, effort, model)
@@ -159,12 +166,16 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 	return selected, ctx.Err()
 }
 
+// Login output can contain credentials or account identifiers. Retain only
+// known actionable phrases in diagnostics, never arbitrary stderr.
+var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not authenticated|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
+
 func checkCodex(ctx context.Context, command, dir string, env []string, model, effort string, allowAPIBilling bool) (cliStatus, error) {
 	paths, err := codexCandidates(command, codexFallbackPaths())
 	if err != nil {
 		return cliStatus{Tool: command, ModelSupport: "unknown"}, err
 	}
-	status, err := selectCodex(ctx, paths, dir, env, model, effort)
+	status, err := selectCodex(ctx, paths, dir, env, model, effort, command != "codex")
 	if err != nil {
 		return status, err
 	}
@@ -173,6 +184,9 @@ func checkCodex(ctx context.Context, command, dir string, env []string, model, e
 	stdout, stderr, result := processx.Capture(authCtx, status.Tool, dir, env, "login", "status")
 	switch {
 	case result.Err != nil:
+		if message := codexLoginDiagnostic.Find(stderr); len(message) != 0 {
+			return status, fmt.Errorf("Codex authentication check failed: %s (%w)", message, result.Err)
+		}
 		return status, fmt.Errorf("Codex authentication check failed: %w", result.Err)
 	case codexUsesChatGPT(stdout, stderr):
 		status.Auth = "chatgpt"
