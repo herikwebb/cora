@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/herikwebb/cora/internal/config"
+	"github.com/herikwebb/cora/internal/model"
 )
 
 func TestCodexAppBundleLocations(t *testing.T) {
@@ -171,6 +173,19 @@ func TestCodexModelSupportRequiresReadableLevelsForMismatch(t *testing.T) {
 	}
 }
 
+func codexFixtureReport(t *testing.T) string {
+	t.Helper()
+	data, err := json.Marshal(model.ReviewReport{
+		SchemaVersion: model.SchemaVersion, Verdict: "approve", ContextComplete: true,
+		Summary: "ok", Findings: []model.Finding{}, ReviewedPaths: []string{"file"},
+		OmittedPaths: []string{}, ResidualRisks: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func TestCodexVersionlessWrapperStillAuthenticatesBeforeReviewAndFix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
@@ -184,7 +199,7 @@ case "$1" in
   login) ` + login + ` ;;
   exec)
     while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reassessments":null,"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
+    echo '` + codexFixtureReport(t) + `' > "$2" ;;
   *) exit 3 ;;
 esac
 `
