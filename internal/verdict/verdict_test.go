@@ -254,6 +254,28 @@ func TestCrossExaminationCanDisproveUncorroboratedMajor(t *testing.T) {
 	}
 }
 
+func TestDisprovalReconcilesClassificationsWithoutEditingReports(t *testing.T) {
+	reporter := completedReview("codex", "request_changes")
+	claim := blockingFinding("F1")
+	claim.Kind, claim.ChangeRelation = model.KindDefect, model.ChangeRegression
+	reporter.Report.Findings = []model.Finding{claim}
+	reviewers := []model.ReviewerResult{reporter, completedReview("claude", "approve")}
+	for _, examiner := range []model.CrossExamination{
+		{Kind: model.KindUncertain, ChangeRelation: model.ChangeUncertain},
+		{Kind: model.KindPreference, ChangeRelation: model.ChangePreExisting},
+		{Kind: model.KindDefect, ChangeRelation: model.ChangeRegression},
+	} {
+		examiner.FindingID = BlockingCandidates(reviewers)[0].ID
+		examiner.Status, examiner.Disposition = "completed", "disproved"
+		examiner.Reachability = &model.Reachability{Status: model.ReachabilityNotDemonstrated}
+		decision := EvaluateWithCrossExaminations("run", finalTarget(), reviewers, nil, []string{"major"}, 2, []model.CrossExamination{examiner}, time.Now())
+		if len(decision.RejectedFindings) != 1 || decision.RejectedFindings[0].Kind != model.KindUncertain ||
+			decision.RejectedFindings[0].ChangeRelation != model.ChangeUncertain || reporter.Report.Findings[0] != claim {
+			t.Fatalf("disproval = %+v, original = %+v", decision.RejectedFindings, reporter.Report.Findings)
+		}
+	}
+}
+
 func TestCrossExaminationDemotionRespectsBlockingPolicy(t *testing.T) {
 	reporter := completedReview("codex", "request_changes")
 	reporter.Report.Findings = []model.Finding{blockingFinding("C1")}

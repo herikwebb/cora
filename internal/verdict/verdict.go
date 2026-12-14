@@ -280,16 +280,24 @@ func applyCrossExaminations(findings []model.ConsolidatedFinding, examinations [
 		if examination.Reachability != nil {
 			finding.Reachability = examination.Reachability
 		}
+		finding.Kind = consensusLabel(finding.Kind, examination.Kind)
+		finding.ChangeRelation = consensusLabel(finding.ChangeRelation, examination.ChangeRelation)
 		switch examination.Disposition {
 		case "confirmed", "demoted":
-			finding.Kind = consensusLabel(finding.Kind, examination.Kind)
-			finding.ChangeRelation = consensusLabel(finding.ChangeRelation, examination.ChangeRelation)
 			if examination.EffectiveSeverity != "" {
 				finding.Severity = examination.EffectiveSeverity
 			}
 			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
 			open = append(open, finding)
 		case "disproved":
+			// A disproved path cannot demonstrate a failure even if the
+			// examiner echoed the original labels.
+			if finding.Kind == model.KindDefect {
+				finding.Kind = model.KindUncertain
+			}
+			if finding.ChangeRelation == model.ChangeRegression {
+				finding.ChangeRelation = model.ChangeUncertain
+			}
 			rejected = append(rejected, finding)
 		default:
 			incomplete = true
