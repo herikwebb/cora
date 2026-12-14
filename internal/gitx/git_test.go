@@ -110,6 +110,27 @@ func TestResolveTargetsAndVerifyFingerprint(t *testing.T) {
 	}
 }
 
+func TestUncommittedRejectsStagedEditsUndoneInWorkingTree(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo := Repo{Root: root}
+	app := filepath.Join(root, "app.txt")
+	writeGitFile(t, app, "staged edit\n")
+	gitTest(t, root, "add", "app.txt")
+	opts := TargetOptions{Uncommitted: true}
+	target, err := repo.ResolveTarget(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGitFile(t, app, "base\n")
+	if _, err := repo.ResolveTarget(ctx, opts); err == nil || !strings.Contains(err.Error(), "matches HEAD") {
+		t.Fatalf("expected empty net patch to be rejected, got %v", err)
+	}
+	if valid, err := repo.VerifyTarget(ctx, target); err != nil || valid {
+		t.Fatalf("expected previous patch to be stale, got %v, %v", valid, err)
+	}
+}
+
 func TestUncommittedPrivateIndexPreservesRacyTimestamp(t *testing.T) {
 	ctx := context.Background()
 	root := newGitRepository(t)

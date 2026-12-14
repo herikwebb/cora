@@ -355,6 +355,9 @@ func (r Repo) resolveUncommitted(ctx context.Context, dirty bool) (model.Target,
 	if err != nil {
 		return model.Target{}, err
 	}
+	if hash == "" {
+		return model.Target{}, errors.New("working tree matches HEAD despite staged changes, leaving no net patch to review")
+	}
 	return model.Target{
 		Mode:                "uncommitted",
 		BaseRef:             "HEAD",
@@ -495,7 +498,7 @@ func (r Repo) VerifyTarget(ctx context.Context, target model.Target) (bool, erro
 			return false, err
 		}
 		hash, fingerprint, err := r.uncommittedHashes(ctx, head)
-		return err == nil && hash == target.DiffHash && fingerprint == target.WorktreeFingerprint, err
+		return err == nil && hash != "" && hash == target.DiffHash && fingerprint == target.WorktreeFingerprint, err
 	}
 	if target.Mode == "working-tree" {
 		current, err := r.ResolveAutoFixTarget(ctx, target.BaseRef, target.BaseSHA, target.HeadSHA)
@@ -658,6 +661,11 @@ func (r Repo) uncommittedHashes(ctx context.Context, head string) (hash, fingerp
 	patch, err := r.renderWorkingTreeDiff(ctx, head, environment)
 	if err != nil {
 		return "", "", err
+	}
+	// Staged and unstaged edits can cancel. An empty patch has no review
+	// target and must invalidate a previously captured target without error.
+	if len(patch) == 0 {
+		return "", "", nil
 	}
 	status, err := gitBytesEnv(ctx, r.Root, environment, "status", "--porcelain=v2", "-z", "--untracked-files=all")
 	if err != nil {
