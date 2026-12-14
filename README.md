@@ -191,3 +191,20 @@ metrics needed to enforce the loop's limits.
 
 For local development, `make build` creates `bin/cora`; `make test` runs the
 Go tests with race detection and `go vet`.
+
+### Dependency security
+
+Pull requests to `main` must pass **Build, race tests and vet** and **Go
+vulnerability scan**. CI uses the latest Go 1.27 patch and also runs
+`go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` daily.
+
+Dependabot checks Go modules and GitHub Actions weekly. Security fixes can
+arrive at any time. The merge workflow accepts only a signed, single-commit
+Dependabot PR in the `go-security-patches` group. It checks that only existing
+Go modules move to newer patch versions and only `go.mod` and optionally
+`go.sum` change. It merges the tested commit after all required checks pass.
+Other updates need manual review.
+
+Keep Dependabot alerts and security updates enabled in GitHub and require
+both checks on `main`. To pause automatic merges, disable the **Merge Go
+security patches** workflow. Installed binaries still need to be rebuilt.
