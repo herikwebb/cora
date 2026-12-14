@@ -124,7 +124,7 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
 	}
-	env := processx.ReviewerWorkspaceEnvironment(request.AllowAPIBilling, request.RuntimeDir)
+	env := reviewerEnvironment(request.RepoRoot, request.AllowAPIBilling, request.RuntimeDir)
 
 	status, err := checkCodex(parent, request.RepoRoot, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
@@ -286,7 +286,7 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 		Agent: "codex", Status: "incomplete", Tool: cfg.Command,
 		Model: cfg.Model, ModelSource: "configured", Effort: cfg.Effort,
 	}
-	env := processx.ReviewerEnvironment(request.AllowAPIBilling)
+	env := reviewerEnvironment(request.RepoRoot, request.AllowAPIBilling, "")
 	status, err := checkCodex(parent, request.RepoRoot, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
@@ -408,7 +408,7 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
 	}
-	env := processx.ReviewerWorkspaceEnvironment(request.AllowAPIBilling, request.RuntimeDir)
+	env := reviewerEnvironment(request.RepoRoot, request.AllowAPIBilling, request.RuntimeDir)
 
 	status, err := checkClaude(parent, request.RepoRoot, c.Config, request.WorkDir, env, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth

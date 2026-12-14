@@ -103,7 +103,9 @@ runs. Use `--base` to also read settings from a specific trusted Git revision.
 target's effective configuration. Plain `plan` never launches a provider CLI.
 
 Keep reviewer executables and auto-fix commands outside the reviewed checkout.
-CORA checks their paths before running them, including symlink targets.
+CORA checks each link in the executable path before running it. Provider
+processes also exclude relative directories and paths into the checkout
+from `PATH`, so wrappers can find an installed interpreter safely.
 Relative command paths start at the directory where you launched CORA.
 Use a trusted external wrapper or an installed provider CLI.
 
