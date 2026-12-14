@@ -129,6 +129,37 @@ cat > "$2" <<'REPORT'
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("mismatched parent context", func(t *testing.T) {
+		parent, err := store.Resolve(next.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(parent.Path, "manifest.json")
+		changed := *next.FollowUp
+		changed.RunID = "another-source"
+		for _, history := range []*model.FollowUpContext{nil, &changed} {
+			altered := next
+			altered.FollowUp = history
+			if err := record.WriteJSON(path, altered); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ExactDiffReviewerLineage(retryRun, child.Target, child.RepositoryIdentity); err == nil || !strings.Contains(err.Error(), "different follow-up context") {
+				t.Fatalf("mixed retry history error = %v", err)
+			}
+		}
+		if err := record.WriteJSON(path, next); err != nil {
+			t.Fatal(err)
+		}
+	})
+	assessment := &child.Reviewers[0].Report.Reassessments[0]
+	assessment.Status = "uncertain"
+	if err := record.WriteJSON(filepath.Join(retryRun.Path, "manifest.json"), child); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ExactDiffReviewerLineage(retryRun, child.Target, child.RepositoryIdentity); err == nil || !strings.Contains(err.Error(), "follow-up assessments") {
+		t.Fatalf("altered reassessment error = %v", err)
+	}
+	assessment.Status = "resolved"
 	child.FollowUp.AcceptedDesigns[0].Reason = "changed after review"
 	if err := store.ValidateReviewArtifacts(retryRun, child); err == nil || !strings.Contains(err.Error(), "follow-up context") {
 		t.Fatalf("altered historical input error = %v", err)
@@ -138,13 +169,19 @@ cat > "$2" <<'REPORT'
 		t.Fatalf("changed comparison source error = %v", err)
 	}
 	child.FollowUp = nil
-	if err := record.WriteJSON(filepath.Join(retryRun.Path, "manifest.json"), child); err != nil {
-		t.Fatal(err)
-	}
-	cmd := newRootCommand()
-	cmd.SetArgs([]string{"-C", root, "retry", child.RunID, "--reviewer", "codex"})
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "follow-up source") {
-		t.Fatalf("removed comparison on retry error = %v", err)
+	for _, want := range []string{"follow-up source", "missing its context and decision hash"} {
+		if err := record.WriteJSON(filepath.Join(retryRun.Path, "manifest.json"), child); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ValidateReviewArtifacts(retryRun, child); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("removed comparison error = %v, want %s", err, want)
+		}
+		cmd := newRootCommand()
+		cmd.SetArgs([]string{"-C", root, "retry", child.RunID, "--reviewer", "codex"})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("removed comparison on retry error = %v, want %s", err, want)
+		}
+		child.DecisionHash = ""
 	}
 	if _, err := loadFollowUp(store, first.RunID, "another-repo", nil); err == nil {
 		t.Fatal("accepted an unrelated repository")

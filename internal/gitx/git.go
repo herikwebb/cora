@@ -151,7 +151,7 @@ func (r Repo) PrepareDisposableWorkspaceSnapshot(ctx context.Context, target mod
 	if !workingTreeTarget(target) {
 		return workspace, nil
 	}
-	err = gitInput(ctx, workspace.Root, patch, "apply", "--binary", "--whitespace=nowarn", "-")
+	err = applyWorkingTreePatch(ctx, workspace.Root, patch)
 	if err != nil {
 		_ = workspace.Close(context.Background())
 		return Workspace{}, fmt.Errorf("materialize working-tree snapshot: %w", err)
@@ -356,7 +356,7 @@ func (r Repo) resolveUncommitted(ctx context.Context, dirty bool) (model.Target,
 		return model.Target{}, err
 	}
 	if hash == "" {
-		return model.Target{}, errors.New("working tree matches HEAD despite staged changes, leaving no net patch to review")
+		return model.Target{}, errors.New("Git reports changes, but the working tree has no net patch against HEAD to review")
 	}
 	return model.Target{
 		Mode:                "uncommitted",
@@ -532,35 +532,44 @@ func (r Repo) workingTreeDiff(ctx context.Context, baseSHA string) (diff []byte,
 }
 
 func (r Repo) renderWorkingTreeDiff(ctx context.Context, baseSHA string, environment []string) ([]byte, error) {
-	diff, err := gitBytesEnv(ctx, r.Root, environment, "diff", "--binary", "--no-ext-diff", "--no-textconv", baseSHA)
+	names, exclusions, err := r.workingTreePaths(ctx, baseSHA, environment)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"diff", "--binary", "--no-ext-diff", "--no-textconv", baseSHA, "--"}
+	diff, err := gitBytesEnv(ctx, r.Root, environment, append(args, exclusions...)...)
 	if err != nil {
 		return nil, fmt.Errorf("render working tree diff: %w", err)
 	}
-	untrackedRaw, err := gitBytesEnv(ctx, r.Root, environment, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return nil, fmt.Errorf("list untracked files: %w", err)
-	}
-	untracked, err := r.untrackedDiff(ctx, splitNUL(untrackedRaw))
+	untracked, err := r.untrackedDiff(ctx, names)
 	if err != nil {
 		return nil, fmt.Errorf("render untracked files: %w", err)
 	}
-	return append(diff, untracked...), nil
+	if len(untracked) > 0 {
+		diff = append(diff, rawPatchBoundary...)
+		diff = append(diff, untracked...)
+	}
+	return diff, nil
 }
 
 // ChangedPaths returns the repository-relative paths represented by a target.
 func (r Repo) ChangedPaths(ctx context.Context, target model.Target) (paths []string, returnErr error) {
 	var raw []byte
 	var err error
-	var environment []string
+	var untracked []string
 	if workingTreeTarget(target) {
-		var cleanup func() error
-		var environmentErr error
-		environment, cleanup, environmentErr = r.readOnlyIndexEnvironment(ctx)
+		environment, cleanup, environmentErr := r.readOnlyIndexEnvironment(ctx)
 		if environmentErr != nil {
 			return nil, environmentErr
 		}
 		defer func() { returnErr = errors.Join(returnErr, cleanup()) }()
-		raw, err = gitBytesEnv(ctx, r.Root, environment, "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", target.BaseSHA)
+		var exclusions []string
+		untracked, exclusions, err = r.workingTreePaths(ctx, target.BaseSHA, environment)
+		if err != nil {
+			return nil, err
+		}
+		args := []string{"diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", target.BaseSHA, "--"}
+		raw, err = gitBytesEnv(ctx, r.Root, environment, append(args, exclusions...)...)
 	} else {
 		raw, err = gitBytes(ctx, r.Root, "--no-optional-locks", "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", target.BaseSHA, target.HeadSHA)
 	}
@@ -571,13 +580,7 @@ func (r Repo) ChangedPaths(ctx context.Context, target model.Target) (paths []st
 	if err != nil {
 		return nil, fmt.Errorf("parse changed paths: %w", err)
 	}
-	if workingTreeTarget(target) {
-		untrackedRaw, untrackedErr := gitBytesEnv(ctx, r.Root, environment, "ls-files", "--others", "--exclude-standard", "-z")
-		if untrackedErr != nil {
-			return nil, fmt.Errorf("list untracked paths: %w", untrackedErr)
-		}
-		paths = append(paths, splitNUL(untrackedRaw)...)
-	}
+	paths = append(paths, untracked...)
 	unique := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
 		if path != "" {
@@ -763,8 +766,14 @@ func (r Repo) readOnlyIndexEnvironment(ctx context.Context) ([]string, func() er
 	environment := make([]string, 0, len(os.Environ())+2)
 	for _, value := range os.Environ() {
 		name, _, found := strings.Cut(value, "=")
-		if found && (strings.EqualFold(name, "GIT_INDEX_FILE") || strings.EqualFold(name, "GIT_OPTIONAL_LOCKS")) {
-			continue
+		if found {
+			switch strings.ToUpper(name) {
+			case "GIT_INDEX_FILE", "GIT_OPTIONAL_LOCKS":
+				continue
+			case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS":
+				// Unchanged replacements require exact, case-sensitive exclusions.
+				continue
+			}
 		}
 		environment = append(environment, value)
 	}

@@ -236,11 +236,12 @@ func TestEvaluateTreatsMinorAsBlockingWhenPolicyIncludesIt(t *testing.T) {
 func TestCrossExaminationCanDisproveUncorroboratedMajor(t *testing.T) {
 	reporter := completedReview("codex", "request_changes")
 	reporter.Report.Findings = []model.Finding{blockingFinding("C1")}
+	reporter.Report.Findings[0].ChangeRelation = model.ChangeRegression
 	reviewers := []model.ReviewerResult{reporter, completedReview("claude", "approve")}
 	candidate := BlockingCandidates(reviewers)[0]
 	examinations := []model.CrossExamination{{
 		FindingID: candidate.ID, Reviewer: "claude-cross-examination", Status: "completed",
-		Disposition: "disproved", OriginalSeverity: "major", EffectiveSeverity: "note",
+		Disposition: "disproved", OriginalSeverity: "major", EffectiveSeverity: "note", ChangeRelation: model.ChangeUncertain,
 		Rationale: "the validated value is used instead", Reachability: &model.Reachability{
 			Status: "not_demonstrated", Path: []string{"handler.go:20 rejects the value"}, Impact: "the alleged sink is never reached",
 		},
@@ -251,6 +252,9 @@ func TestCrossExaminationCanDisproveUncorroboratedMajor(t *testing.T) {
 	}
 	if len(decision.Findings) != 0 || len(decision.RejectedFindings) != 1 || decision.RejectedFindings[0].Disposition != "disproved" {
 		t.Fatalf("rejected findings = %#v, open = %#v", decision.RejectedFindings, decision.Findings)
+	}
+	if decision.RejectedFindings[0].ChangeRelation != model.ChangeUncertain || reporter.Report.Findings[0].ChangeRelation != model.ChangeRegression {
+		t.Fatalf("disputed regression = %+v, original = %+v", decision.RejectedFindings[0], reporter.Report.Findings[0])
 	}
 }
 

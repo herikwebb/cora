@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -313,14 +314,14 @@ if [ "$tools" = "Read,Glob,Grep,Bash" ]; then
 	case "$payload" in *"review"*) ;; *) exit 30 ;; esac
 	[ "$turns" = "3" ] || exit 31
   [ "$budget" = "5" ] || exit 32
-  echo '{"type":"result","is_error":true,"terminal_reason":"max_turns","errors":["Reached maximum number of turns (3)"],"num_turns":3,"total_cost_usd":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":10},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
+  echo '{"type":"result","is_error":true,"terminal_reason":"max_turns","errors":["Reached maximum number of turns (3)"],"num_turns":3,"total_cost_usd":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":10},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reassessments":null,"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
   exit 1
 fi
 case "$payload" in *"tools are mechanically disabled"*) ;; *) exit 36 ;; esac
 [ "$tools" = "" ] || exit 33
 [ "$turns" = "2" ] || exit 34
 [ "$budget" = "4" ] || exit 35
-echo '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.5,"usage":{"input_tokens":25,"output_tokens":10,"thinking_tokens":2},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
+echo '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.5,"usage":{"input_tokens":25,"output_tokens":10,"thinking_tokens":2},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reassessments":null,"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
 `
 	if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -787,6 +788,43 @@ func TestSchemaForClaudeOmitsDialectDeclaration(t *testing.T) {
 	}
 }
 
+func TestFreshReportsRequireSchemaFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.json")
+	valid := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+geminiValidFinding+`]`, 1)
+	for _, tc := range []struct {
+		name     string
+		read     func(string) (model.ReviewReport, error)
+		envelope string
+	}{
+		{"codex", readReport, "%s"},
+		{"claude structured", readClaudeReport, `{"structured_output":%s}`},
+		{"claude result", readClaudeReport, `{"result":%q}`},
+		{"claude raw", readClaudeReport, "%s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(report string) (model.ReviewReport, error) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(fmt.Sprintf(tc.envelope, report)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return tc.read(path)
+			}
+			if got, err := read(valid); err != nil || got.Verdict != "approve" {
+				t.Fatalf("valid report: %+v, %v", got, err)
+			}
+			if got, err := read(strings.Replace(valid, `"reassessments":null,`, "", 1)); err == nil || !strings.Contains(err.Error(), "reassessments") || got.Verdict != "" {
+				t.Fatalf("missing reassessments: %+v, %v", got, err)
+			}
+			for _, replacement := range []string{"", `"change_relation":null,`, `"change_relation":"",`} {
+				report := strings.Replace(valid, `"change_relation":"uncertain",`, replacement, 1)
+				if got, err := read(report); err == nil || !strings.Contains(err.Error(), "change_relation") || got.Verdict != "" {
+					t.Fatalf("invalid change_relation %q: %+v, %v", replacement, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReadClaudeStructuredReport(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "claude.json")
 	contents := `{
@@ -798,6 +836,7 @@ func TestReadClaudeStructuredReport(t *testing.T) {
     "context_complete": true,
     "summary": "Looks good",
     "findings": [],
+    "reassessments": null,
     "reviewed_paths": ["app.go"],
     "omitted_paths": [],
     "residual_risks": []
@@ -839,6 +878,7 @@ func TestReadClaudeOutputRecordsResolvedModelTurnsThinkingAndCost(t *testing.T) 
     "context_complete": true,
     "summary": "Looks good",
     "findings": [],
+    "reassessments": null,
     "reviewed_paths": ["app.go"],
     "omitted_paths": [],
     "residual_risks": []
@@ -885,6 +925,7 @@ func TestReadClaudeOutputRecordsNestedThinkingTokens(t *testing.T) {
     "context_complete": true,
     "summary": "Looks good",
     "findings": [],
+    "reassessments": null,
     "reviewed_paths": ["app.go"],
     "omitted_paths": [],
     "residual_risks": []
@@ -925,6 +966,7 @@ func TestReadClaudeOutputMarksMixedModelThinkingPartial(t *testing.T) {
     "context_complete": true,
     "summary": "Looks good",
     "findings": [],
+    "reassessments": null,
     "reviewed_paths": ["app.go"],
     "omitted_paths": [],
     "residual_risks": []
@@ -982,6 +1024,7 @@ func TestReadClaudeErrorEnvelopeRetainsStructuredReport(t *testing.T) {
     "findings": [{
       "id": "leak",
       "severity": "minor",
+      "change_relation": "uncertain",
       "confidence": 0.9,
       "file": "app.go",
       "line": 12,
@@ -989,6 +1032,7 @@ func TestReadClaudeErrorEnvelopeRetainsStructuredReport(t *testing.T) {
       "evidence": "The return at app.go:12 bypasses Close.",
       "suggested_fix": "Defer Close after Open."
     }],
+    "reassessments": null,
     "reviewed_paths": ["app.go"],
     "omitted_paths": ["auth.go"],
     "residual_risks": ["auth.go was not inspected"]

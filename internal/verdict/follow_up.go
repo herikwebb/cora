@@ -20,34 +20,8 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	}
 	links, matched := matchFollowUp(prior.Findings, current)
 	for _, old := range prior.Findings {
-		entry := model.FindingComparison{Previous: old, Assessments: make(map[string]model.Reassessment)}
-		allResolved := true
-		for _, reviewer := range reviewers {
-			// Targeted passes do not reassess the full history, even when
-			// deferred or unable to complete.
-			if isTargetedSecurityReviewer(reviewer) || reviewer.Reviewer == "claude-escalation" {
-				continue
-			}
-			r := reviewer.Report
-			if reviewer.Status != "completed" || r == nil || !r.ContextComplete || r.Verdict == "abstain" {
-				allResolved = false
-				continue
-			}
-			for _, item := range r.Reassessments {
-				if item.FindingID == old.ID {
-					// A provider may have used its own finding ID. Preserve
-					// the report and qualify only the unlinked assessment.
-					if item.Status == "unresolved" && !slices.ContainsFunc(r.Findings, func(f model.Finding) bool { return f.ID == item.FindingID }) {
-						item.Status = "uncertain"
-					}
-					entry.Assessments[reviewer.Reviewer] = item
-				}
-			}
-			item := entry.Assessments[reviewer.Reviewer]
-			if item.Status != "resolved" || strings.TrimSpace(item.Evidence) == "" {
-				allResolved = false
-			}
-		}
+		assessments, allResolved := FollowUpAssessments(old.ID, reviewers)
+		entry := model.FindingComparison{Previous: old, Assessments: assessments}
 		ids := links[old.ID]
 		switch {
 		case len(ids) > 0:
@@ -80,14 +54,59 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	return report
 }
 
+// FollowUpAssessments derives the evidence recorded for a prior finding.
+// Retries use the same qualification rules when checking saved assessments.
+func FollowUpAssessments(id string, reviewers []model.ReviewerResult) (map[string]model.Reassessment, bool) {
+	assessments := make(map[string]model.Reassessment)
+	allResolved := true
+	for _, reviewer := range reviewers {
+		// Targeted passes do not reassess the full history, even when
+		// deferred or unable to complete.
+		if isTargetedSecurityReviewer(reviewer) || reviewer.Reviewer == "claude-escalation" {
+			continue
+		}
+		r := reviewer.Report
+		if reviewer.Status != "completed" || r == nil || !r.ContextComplete || r.Verdict == "abstain" {
+			allResolved = false
+			continue
+		}
+		for _, item := range r.Reassessments {
+			if item.FindingID == id {
+				// A provider may have used its own finding ID. Preserve
+				// the report and qualify only the unlinked assessment.
+				if item.Status == "unresolved" && !slices.ContainsFunc(r.Findings, func(f model.Finding) bool { return f.ID == item.FindingID }) {
+					item.Status = "uncertain"
+				}
+				assessments[reviewer.Reviewer] = item
+			}
+		}
+		item := assessments[reviewer.Reviewer]
+		if item.Status != "resolved" || strings.TrimSpace(item.Evidence) == "" {
+			allResolved = false
+		}
+	}
+	return assessments, allResolved
+}
+
 // Link every explicit reference before trying to infer line moves. Different
 // reviewers may trace a single old issue to separate locations in this run.
 func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]string, map[string]bool) {
 	links := make(map[string][]string)
 	matched := make(map[string]bool)
-	for _, old := range previous {
-		for _, f := range current {
-			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) || slices.Contains(f.SourceIDs, old.ID) {
+	for _, f := range current {
+		for _, old := range previous {
+			if slices.Contains(f.SourceIDs, old.ID) {
+				links[old.ID] = append(links[old.ID], f.ID)
+				matched[f.ID] = true
+			}
+		}
+		// A moved finding can occupy a resolved finding's old line and
+		// inherit its location-derived ID. Trust explicit reviewer links first.
+		if matched[f.ID] {
+			continue
+		}
+		for _, old := range previous {
+			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) {
 				links[old.ID] = append(links[old.ID], f.ID)
 				matched[f.ID] = true
 			}
