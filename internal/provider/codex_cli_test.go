@@ -74,6 +74,10 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 	if err != nil || got.ModelSupport != "unlisted" || got.Tool != newer {
 		t.Fatalf("unlisted model = %+v, %v", got, err)
 	}
+	got, err = selectCodex(context.Background(), []string{unlisted, limited, unknown}, t.TempDir(), nil, "gpt-6.3-astra", "ultra")
+	if err == nil || got.Tool != limited || got.ModelSupport != "unsupported" {
+		t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
+	}
 	if _, err := codexCandidates("missing-wrapper", paths); err == nil {
 		t.Fatal("missing custom command fell back to bundled Codex")
 	}

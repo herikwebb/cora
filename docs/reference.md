@@ -76,6 +76,39 @@ sessions. Sandbox and configuration isolation remain the same. An explicit
 default Codex model keeps selection and API-equivalent pricing reproducible when
 CLI defaults change.
 
+### Provider checks
+
+```bash
+cora doctor
+cora doctor --base origin/main --json
+cora plan --base origin/main --preflight
+```
+
+`doctor` checks every enabled reviewer role in your personal settings and the
+built-in defaults. It works outside a repository and requires no changes. Use
+`--base` to also read settings from a specific trusted Git revision.
+`plan --preflight` checks the scheduled and conditional reviewers in the
+target's effective configuration. Plain `plan` never launches a provider CLI.
+
+These checks run the configured executables in temporary directories. They
+inspect versions and local authentication, including Gemini's cached login
+and isolated configuration when enabled. Use `--allow-api-billing` to check
+the same authentication policy as a review with that option. Neither command
+sends a prompt, runs validation, acquires a provider slot, or creates a review.
+
+The report includes each CLI path, version, authentication method, and
+`model_support`. Codex reports `supported` for matching bundled model and effort
+settings. A known incompatibility reports `unsupported` and blocks readiness.
+An `unlisted` Codex model or `unknown` compatibility produces a warning. Claude
+and Gemini cannot confirm model access locally. CORA still checks the Claude
+ultracode and Gemini CLI version requirements. No local check guarantees
+account access or remaining quota.
+
+`doctor` exits with 10 on blocking failures. Like ordinary `plan`,
+`plan --preflight` exits successfully when it produces a plan. With `--json`,
+inspect `ready`, `blocking_issues`, and `warnings`. Individual results appear in
+`checks` for `doctor` and `preflight` for `plan`.
+
 ### Claude ultracode
 
 Set `reviewers.claude.effort = "ultracode"` to enable Claude Code's built-in

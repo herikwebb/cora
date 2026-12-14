@@ -18,6 +18,7 @@ import (
 )
 
 type planOptions struct {
+	Preflight          bool
 	Base               string
 	Commit             string
 	Range              string
@@ -44,6 +45,7 @@ type reviewPolicyOverrides struct {
 }
 
 type reviewPlan struct {
+	Preflight          []providerCheck        `json:"preflight,omitempty"`
 	SchemaVersion      string                 `json:"schema_version"`
 	Repository         string                 `json:"repository"`
 	RepositoryIdentity string                 `json:"repository_identity"`
@@ -184,6 +186,7 @@ func newPlanCommand(opts *options) *cobra.Command {
 	command.Flags().StringVar(&input.Range, "range", "", "plan review of BASE..HEAD")
 	command.Flags().BoolVar(&input.Uncommitted, "uncommitted", false, "plan review of working-tree changes")
 	command.Flags().IntVar(&input.Parent, "parent", 0, "parent number for a merge commit")
+	command.Flags().BoolVar(&input.Preflight, "preflight", false, "check local reviewer CLIs and authentication without requesting a review")
 	command.Flags().BoolVar(&input.AllowAPIBilling, "allow-api-billing", false, "plan separately billed provider authentication")
 	command.Flags().BoolVar(&input.AllowReviewWeb, "allow-review-web", false, "authorize planned capture of explicitly selected HTTPS evidence")
 	command.Flags().BoolVar(&input.AllowUnsafeChecks, "allow-unsafe-checks", false, "authorize planned host validation checks")
@@ -236,11 +239,7 @@ func buildReviewPlan(ctx context.Context, repo gitx.Repo, personal config.Config
 		}
 		cfg.Base = candidateBase
 	}
-	applyReviewPolicyOverrides(&cfg, reviewPolicyOverrides{
-		AllowAPIBilling: input.AllowAPIBilling, AllowReviewWeb: input.AllowReviewWeb, AllowUnsafeChecks: input.AllowUnsafeChecks,
-		SecuritySensitive: input.SecuritySensitive, Adjudicate: input.Adjudicate, Strict: input.Strict,
-	})
-	if err := cfg.Validate(); err != nil {
+	if err := applyPlanOverrides(&cfg, input); err != nil {
 		return reviewPlan{}, err
 	}
 	profiles := append([]string(nil), input.Profiles...)
@@ -307,8 +306,25 @@ func buildReviewPlan(ctx context.Context, repo gitx.Repo, personal config.Config
 	plan.Reviewers = plannedReviewers(cfg, securityTriggered)
 	plan.Capacity = plannedCapacity(cfg, plan.Reviewers)
 	plan.BlockingIssues, plan.Warnings = planPreflight(cfg, target, securityTriggered, len(importedEvidence), len(webEvidenceURLs))
+	if input.Preflight {
+		report, err := runProviderChecks(ctx, cfg, plan.Reviewers)
+		if err != nil {
+			return reviewPlan{}, err
+		}
+		plan.Preflight = report.Checks
+		plan.BlockingIssues = append(plan.BlockingIssues, report.BlockingIssues...)
+		plan.Warnings = append(plan.Warnings, report.Warnings...)
+	}
 	plan.Ready = len(plan.BlockingIssues) == 0
 	return plan, nil
+}
+
+func applyPlanOverrides(cfg *config.Config, input planOptions) error {
+	applyReviewPolicyOverrides(cfg, reviewPolicyOverrides{
+		AllowAPIBilling: input.AllowAPIBilling, AllowReviewWeb: input.AllowReviewWeb, AllowUnsafeChecks: input.AllowUnsafeChecks,
+		SecuritySensitive: input.SecuritySensitive, Adjudicate: input.Adjudicate, Strict: input.Strict,
+	})
+	return cfg.Validate()
 }
 
 func applyReviewPolicyOverrides(cfg *config.Config, overrides reviewPolicyOverrides) {
@@ -650,10 +666,15 @@ func printReviewPlan(writer io.Writer, plan reviewPlan) {
 		}
 		fmt.Fprintln(writer)
 	}
-	for _, issue := range plan.BlockingIssues {
+	printProviderChecks(writer, plan.Preflight)
+	printPlanIssues(writer, plan.BlockingIssues, plan.Warnings)
+}
+
+func printPlanIssues(writer io.Writer, blocking, warnings []string) {
+	for _, issue := range blocking {
 		fmt.Fprintf(writer, "BLOCKED: %s\n", issue)
 	}
-	for _, warning := range plan.Warnings {
+	for _, warning := range warnings {
 		fmt.Fprintf(writer, "WARNING: %s\n", warning)
 	}
 }

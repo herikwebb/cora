@@ -34,6 +34,7 @@ cd cora
 make install
 export PATH="$HOME/.local/bin:$PATH"
 cora --version
+cora doctor
 ```
 
 Add the `export` line to your shell configuration if `~/.local/bin` is not
@@ -55,8 +56,10 @@ cora show latest
 ```
 
 `plan` previews the target, reviewers, policy, and checks without starting a
-review or using model quota. Resolve any blocking issues it reports before
-running `review`.
+review or using model quota. Add `--preflight` to check local reviewer CLIs,
+logins, and available model information for this target. Resolve any blocking
+issues before running `review`. See [provider checks](docs/reference.md#provider-checks)
+for what can be verified locally.
 
 ### 3. Fix, repeat, and verify
 

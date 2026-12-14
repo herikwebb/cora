@@ -18,13 +18,6 @@ import (
 	processx "github.com/herikwebb/cora/internal/process"
 )
 
-type cliStatus struct {
-	Tool         string `json:"tool"`
-	ToolVersion  string `json:"tool_version,omitempty"`
-	Auth         string `json:"auth,omitempty"`
-	ModelSupport string `json:"model_support"`
-}
-
 func codexFallbackPaths() []string {
 	if runtime.GOOS != "darwin" {
 		return nil
@@ -48,7 +41,7 @@ func codexFallbackPaths() []string {
 // A custom command or an explicit path pins the executable. Only the default
 // command opts in to discovery, and only the first PATH entry is trusted.
 func codexCandidates(command string, bundles []string) ([]string, error) {
-	path, err := exec.LookPath(command)
+	path, err := absoluteCommand(command)
 	var paths []string
 	if err == nil {
 		paths = append(paths, path)
@@ -125,10 +118,12 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 	return "unlisted"
 }
 
-func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string) (cliStatus, error) {
-	var selected cliStatus
+func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string) (CLIStatus, error) {
+	var selected CLIStatus
 	var newest []int
-	rank := map[string]int{"supported": 3, "unknown": 2, "unlisted": 2, "unsupported": 1}
+	// An older CLI missing the model entirely must never mask an explicit
+	// incompatibility in a CLI that knows the model.
+	rank := map[string]int{"supported": 3, "unsupported": 2, "unknown": 1, "unlisted": 1}
 	for _, path := range paths {
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, _, result := processx.Capture(versionCtx, path, dir, env, "--version")
@@ -137,9 +132,14 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 			return selected, err
 		}
 		if result.Err != nil {
+			// A pinned wrapper may only implement login and exec. Preserve
+			// authentication checks even when --version is unavailable.
+			if len(paths) == 1 && result.ExitCode > 0 && !errors.Is(result.Err, context.DeadlineExceeded) {
+				return CLIStatus{Tool: path, ModelSupport: "unknown"}, nil
+			}
 			continue
 		}
-		candidate := cliStatus{Tool: path, ToolVersion: strings.TrimSpace(string(out)), ModelSupport: "unknown"}
+		candidate := CLIStatus{Tool: path, ToolVersion: strings.TrimSpace(string(out)), ModelSupport: "unknown"}
 		version := codexVersion(candidate.ToolVersion)
 		// Avoid invoking additional subcommands on unrecognized wrappers.
 		if version != nil {
@@ -151,7 +151,7 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		}
 	}
 	if selected.Tool == "" {
-		return cliStatus{Tool: paths[0], ModelSupport: "unknown"}, fmt.Errorf("could not run Codex --version with %s", strings.Join(paths, ", "))
+		return CLIStatus{Tool: paths[0], ModelSupport: "unknown"}, fmt.Errorf("could not run Codex --version with %s", strings.Join(paths, ", "))
 	}
 	if selected.ModelSupport == "unsupported" {
 		return selected, fmt.Errorf("%s (%s) does not list effort %q for model %q; update Codex or select a supported effort", selected.Tool, selected.ToolVersion, effort, model)
@@ -159,10 +159,10 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 	return selected, ctx.Err()
 }
 
-func checkCodex(ctx context.Context, command, dir string, env []string, model, effort string, allowAPIBilling bool) (cliStatus, error) {
+func checkCodex(ctx context.Context, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
 	paths, err := codexCandidates(command, codexFallbackPaths())
 	if err != nil {
-		return cliStatus{Tool: command, ModelSupport: "unknown"}, err
+		return CLIStatus{Tool: command, ModelSupport: "unknown"}, err
 	}
 	status, err := selectCodex(ctx, paths, dir, env, model, effort)
 	if err != nil {
@@ -173,7 +173,7 @@ func checkCodex(ctx context.Context, command, dir string, env []string, model, e
 	stdout, stderr, result := processx.Capture(authCtx, status.Tool, dir, env, "login", "status")
 	switch {
 	case result.Err != nil:
-		return status, fmt.Errorf("Codex authentication check failed: %w", result.Err)
+		return status, fmt.Errorf("Codex authentication check failed: %w. Check your login with codex login status", result.Err)
 	case codexUsesChatGPT(stdout, stderr):
 		status.Auth = "chatgpt"
 	case allowAPIBilling:

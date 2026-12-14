@@ -119,6 +119,7 @@ func newRootCommand() *cobra.Command {
 	root.PersistentFlags().BoolVar(&opts.json, "json", false, "emit machine-readable JSON")
 	root.AddCommand(newReviewCommand(opts))
 	root.AddCommand(newPlanCommand(opts))
+	root.AddCommand(newDoctorCommand(opts))
 	root.AddCommand(newRetryCommand(opts))
 	root.AddCommand(newStatusCommand(opts))
 	root.AddCommand(newListCommand(opts))

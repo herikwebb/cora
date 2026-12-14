@@ -1,0 +1,187 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/herikwebb/cora/internal/config"
+)
+
+func doctorFixture(t *testing.T, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	name := filepath.Join(t.TempDir(), "reviewer")
+	if err := os.WriteFile(name, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func runDoctorCLI(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	root := newRootCommand()
+	root.SetArgs(args)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	err := root.Execute()
+	return out.String(), err
+}
+
+func TestDoctorAndPlanProbeTrustedSettingsOnlyWhenRequested(t *testing.T) {
+	command := doctorFixture(t, `
+[ -z "$OPENAI_API_KEY" ] && [ ! -e .git ] || exit 1
+echo "$*" >> "$0.calls"
+case "$*" in
+  --version) echo 'codex-cli 0.177.4' ;;
+  'debug models --bundled') echo '{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"ultra"}]}]}' ;;
+  'login status') echo 'Logged in using ChatGPT' ;;
+  *) exit 2 ;;
+esac
+`)
+	t.Setenv("OPENAI_API_KEY", "must-not-leak")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	settings := fmt.Sprintf(`minimum_approvals = 1
+[reviewers.codex]
+command = %q
+model = "gpt-6.3-astra"
+effort = "ultra"
+[reviewers.claude]
+enabled = false
+`, command)
+	root := t.TempDir()
+	gitCLI(t, root, "init", "-b", "main")
+	gitCLI(t, root, "config", "user.name", "CORA Test")
+	gitCLI(t, root, "config", "user.email", "cora@example.invalid")
+	configPath := filepath.Join(root, ".cora", "config.toml")
+	writeCLIFile(t, configPath, settings)
+	gitCLI(t, root, "add", ".")
+	gitCLI(t, root, "commit", "-m", "chore: configure reviewer")
+	// No diff required. A trusted revision supplies the overrides.
+	out, err := runDoctorCLI(t, "-C", root, "doctor", "--base", "main", "--json")
+	var report doctorReport
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Ready || len(report.Checks) != 1 {
+		t.Fatalf("doctor = %s, %v", out, err)
+	}
+	check := report.Checks[0]
+	if check.Tool != command || check.ToolVersion != "codex-cli 0.177.4" || check.Auth != "chatgpt" || check.ModelSupport != "supported" {
+		t.Fatalf("check = %+v", check)
+	}
+	gitCLI(t, root, "switch", "-c", "feature")
+	writeCLIFile(t, configPath, `[reviewers.codex]
+command = "untrusted-command"`)
+	gitCLI(t, root, "commit", "-am", "test: change untrusted config")
+	runPlan := func(preflight bool) reviewPlan {
+		t.Helper()
+		args := []string{"-C", root, "plan", "--base", "main", "--json"}
+		if preflight {
+			args = append(args, "--preflight")
+		}
+		out, err := runDoctorCLI(t, args...)
+		var plan reviewPlan
+		if err != nil || json.Unmarshal([]byte(out), &plan) != nil {
+			t.Fatalf("plan = %s, %v", out, err)
+		}
+		return plan
+	}
+	if plan := runPlan(false); len(plan.Preflight) != 0 {
+		t.Fatal("ordinary plan ran diagnostics")
+	}
+	const expected = "--version\ndebug models --bundled\nlogin status\n"
+	if calls, err := os.ReadFile(command + ".calls"); err != nil || string(calls) != expected {
+		t.Fatalf("unexpected CLI calls: %q %v", calls, err)
+	}
+	// The config edit triggers a mandatory security pass. Keep that existing
+	// blocker alongside the successful local Codex check.
+	plan := runPlan(true)
+	if plan.Ready || !containsSubstring(plan.BlockingIssues, "Claude is disabled") || len(plan.Preflight) != 1 || plan.Preflight[0].Tool != command || plan.Preflight[0].Error != "" {
+		t.Fatalf("plan preflight = %+v, %v", plan.Preflight, plan.BlockingIssues)
+	}
+	if calls, err := os.ReadFile(command + ".calls"); err != nil || string(calls) != expected+expected {
+		t.Fatalf("unexpected CLI calls: %q %v", calls, err)
+	}
+	if err := os.Chmod(command, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blocked := runPlan(true)
+	if blocked.Ready || !containsSubstring(blocked.BlockingIssues, "find Codex CLI") || !containsSubstring(blocked.BlockingIssues, "Claude is disabled") {
+		t.Fatalf("missing provider did not add a plan blocker: %v", blocked.BlockingIssues)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "cora")); !os.IsNotExist(err) {
+		t.Fatal("preflight created run state")
+	}
+}
+
+func TestDoctorChecksPersonalConfigOutsideRepositoryAndReportsFailures(t *testing.T) {
+	command := doctorFixture(t, `
+case "$*" in
+  --version) echo 'codex-cli 0.177.4' ;;
+  'debug models --bundled') echo '{"models":[{"slug":"model","supported_reasoning_levels":[{"effort":"high"}]}]}' ;;
+  'login status') echo 'API key' ;;
+  *) exit 2 ;;
+esac
+`)
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	personal, err := config.UserPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := fmt.Sprintf(`minimum_approvals = 1
+[reviewers.codex]
+command = %q
+model = "model"
+effort = "ultra"
+[reviewers.claude]
+enabled = false
+`, command)
+	writeCLIFile(t, personal, settings)
+	out, err := runDoctorCLI(t, "doctor", "--json")
+	var report doctorReport
+	if err == nil || commandErrorExitCode(err, &bytes.Buffer{}) != 10 || json.Unmarshal([]byte(out), &report) != nil || report.Ready || len(report.Checks) != 1 || report.Checks[0].ModelSupport != "unsupported" || !containsSubstring(report.BlockingIssues, "ultra") {
+		t.Fatalf("mismatch = %s, %v", out, err)
+	}
+	writeCLIFile(t, personal, strings.Replace(settings, "ultra", "high", 1))
+	if out, err := runDoctorCLI(t, "doctor"); err == nil || !strings.Contains(out, "BLOCKED:") || !strings.Contains(out, "API billing") {
+		t.Fatalf("default billing policy = %q, %v", out, err)
+	}
+	if out, err := runDoctorCLI(t, "doctor", "--allow-api-billing"); err != nil || !strings.Contains(out, "Ready: true") || !strings.Contains(out, "api-or-other") || !strings.Contains(out, command) {
+		t.Fatalf("explicit billing policy = %q, %v", out, err)
+	}
+}
+
+func TestPreflightIncludesConditionalRolesAndRedactsAuthFailures(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Reviewers.Codex.Enabled = false
+	cfg.MinimumApprovals = 1
+	cfg.Reviewers.Claude.Command = doctorFixture(t, `
+case "$*" in
+  --version) echo '2.1.203 (Claude Code)' ;;
+  'auth status') echo secret-account-details >&2; exit 3 ;;
+  *) exit 9 ;;
+esac
+`)
+	cfg.Escalation.Effort = "ultracode"
+	cfg.Escalation.AdjudicateDisagreements = true
+	report, err := runProviderChecks(context.Background(), cfg, plannedReviewers(cfg, false))
+	if err != nil || report.Ready || len(report.Checks) != 2 || len(report.BlockingIssues) != 2 {
+		t.Fatalf("report = %+v, %v", report, err)
+	}
+	if !slices.Equal(report.Checks[1].Reviewers, []string{"claude-escalation", "claude-cross-examination"}) || !containsSubstring(report.BlockingIssues, "2.1.205") {
+		t.Fatalf("conditional roles = %+v", report.Checks)
+	}
+	if !containsSubstring(report.BlockingIssues, "authentication check failed") || strings.Contains(fmt.Sprint(report), "secret-account-details") {
+		t.Fatalf("authentication failure = %+v", report)
+	}
+}

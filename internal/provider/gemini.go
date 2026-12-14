@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -44,21 +43,12 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 		result.Error = "Gemini requires a model and positive max_turns; effort, finalization_turns, and max_budget_usd are unsupported"
 		return result
 	}
-	path, err := exec.LookPath(g.Config.Command)
+	path, err := locateGemini(g.Config.Command)
 	if err != nil {
-		result.Error = fmt.Sprintf("find Gemini CLI: %v", err)
-		return result
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		result.Error = "resolve Gemini CLI: " + err.Error()
-		return result
-	}
-	result.Tool = path
-	if err := checkGeminiSystemPolicies(geminiSystemPoliciesDirectory()); err != nil {
 		result.Error = err.Error()
 		return result
 	}
+	result.Tool = path
 	session, err := os.MkdirTemp("", "cora-gemini-")
 	if err != nil {
 		result.Error = "create Gemini session: " + err.Error()
@@ -76,12 +66,9 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 		return result
 	}
 	result.Auth = auth
-	versionCtx, cancelVersion := context.WithTimeout(parent, 10*time.Second)
-	version, _, versionResult := processx.Capture(versionCtx, path, workspace, env, "--version")
-	cancelVersion()
-	result.ToolVersion = strings.TrimSpace(string(version))
-	if versionResult.Err != nil || !supportedGeminiVersion(result.ToolVersion) {
-		result.Error = "Gemini CLI 0.46.0 or later is required for isolated configuration and tool policy enforcement"
+	result.ToolVersion, err = checkGeminiVersion(parent, path, workspace, env)
+	if err != nil {
+		result.Error = err.Error()
 		return result
 	}
 	effectivePrompt := geminiPrompt(request, workspace, sourceMap)
@@ -136,6 +123,25 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 	}
 	result.Status, result.Report = "completed", &report
 	return result
+}
+
+func locateGemini(command string) (string, error) {
+	path, err := absoluteCommand(command)
+	if err != nil {
+		return "", fmt.Errorf("find Gemini CLI: %w", err)
+	}
+	return path, checkGeminiSystemPolicies(geminiSystemPoliciesDirectory())
+}
+
+func checkGeminiVersion(ctx context.Context, path, workspace string, env []string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, _, result := processx.Capture(ctx, path, workspace, env, "--version")
+	version := strings.TrimSpace(string(out))
+	if result.Err != nil || !supportedGeminiVersion(version) {
+		return version, errors.New("Gemini CLI 0.46.0 or later is required for isolated configuration and tool policy enforcement")
+	}
+	return version, nil
 }
 
 var geminiVersionPattern = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)$`)
