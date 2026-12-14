@@ -1,43 +1,58 @@
 """Run the selected environment's pytest against the disposable checkout."""
+import os
 from pathlib import Path
 import sys
+import sysconfig
 
-source = Path(sys.argv.pop()).resolve()
+source = Path(sys.argv.pop()).stat()
 snapshot = Path.cwd()
-prefix = Path(sys.prefix).resolve()
+# The snapshot, the environment or both can be inside the checkout. A venv
+# can even have the checkout itself as its prefix. Exempt just its libraries.
+excluded = [snapshot.stat()]
+for name in ("purelib", "platlib"):
+    library = Path(sysconfig.get_path(name))
+    if library.is_dir():
+        excluded.append(library.stat())
 
 
-def checkout_path(entry):
-    path = Path(entry).resolve()
-    # The selected virtual environment can itself be inside the checkout.
-    if source in prefix.parents and (path == prefix or prefix in path.parents):
-        return None
-    if path == source or source in path.parents:
-        return path.relative_to(source)
+def checkout_path(path):
+    # Match directory identities even on case-insensitive filesystems. Keep
+    # the original suffix so the snapshot resolves its own directory links.
+    for ancestor in (path, *path.parents):
+        try:
+            info = ancestor.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if any(os.path.samestat(info, other) for other in excluded):
+            break
+        if os.path.samestat(info, source):
+            return path.relative_to(ancestor)
     return None
 
 
-# An editable install can put an absolute path on sys.path through a .pth
-# file. Replace that entry even if the directory was deleted in this patch.
-local, dependencies = [], []
-for entry in sys.path:
-    relative = checkout_path(entry)
+def redirect(entry):
+    path = Path(entry)
+    relative = checkout_path(path)
     if relative is None:
-        dependencies.append(entry)
-    else:
-        local.append(str(snapshot / relative))
-sys.path[:] = [str(snapshot), *local, *dependencies]
+        # An alias outside the checkout can point into its source tree.
+        relative = checkout_path(path.resolve())
+    return entry if relative is None else str(snapshot / relative)
 
+
+# Keep the same precedence as python -m pytest. An editable .pth entry
+# must not jump ahead of the standard library or gain a checkout fallback.
+sys.path[:] = [str(snapshot), *map(redirect, sys.path)]
 import pytest
 
 status = pytest.main()
 if status == 0:
-    # Editable import hooks may bypass sys.path. Never certify a passing
-    # suite that loaded modules from the original working tree.
+    # Import hooks may bypass sys.path. Check resolved origins and package
+    # search paths, including namespace packages with no __file__.
     for module in list(sys.modules.values()):
-        filename = getattr(module, "__file__", None)
-        if isinstance(filename, str) and checkout_path(filename) is not None:
-            sys.exit(f"pytest imported {filename} from the original checkout. "
-                     "Use an environment without this editable install and "
-                     "configure pytest's pythonpath relative to the project.")
+        paths = getattr(module, "__path__", ()) or ()
+        for entry in (getattr(module, "__file__", None), *paths):
+            if isinstance(entry, str) and checkout_path(Path(entry).resolve()) is not None:
+                sys.exit(f"pytest imported {entry} from the original checkout. "
+                         "Use an environment without this editable install and "
+                         "configure pytest's pythonpath relative to the project.")
 sys.exit(status)

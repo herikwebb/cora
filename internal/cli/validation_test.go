@@ -143,7 +143,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reviewed_paths":["test_app.py"],"omitted_paths":[],"residual_risks":[]}' > "$2"
+echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reassessments":null,"reviewed_paths":["test_app.py"],"omitted_paths":[],"residual_risks":[]}' > "$2"
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -267,13 +267,12 @@ func TestPythonExecutableFollowsDirectoryBeforeParent(t *testing.T) {
 	}
 }
 
-func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
+func pythonTestEnvironment(t *testing.T, source, venv string) ([]string, string) {
+	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("requires python3")
 	}
-	source, snapshot := t.TempDir(), t.TempDir()
-	venv := filepath.Join(source, ".venv")
 	if out, err := exec.Command(python, "-m", "venv", "--without-pip", venv).CombinedOutput(); err != nil {
 		t.Fatalf("create test environment: %v: %s", err, out)
 	}
@@ -286,12 +285,19 @@ func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	site := strings.TrimSpace(string(output))
+	return command, strings.TrimSpace(string(output))
+}
+
+func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "checkout")
+	snapshot := t.TempDir()
+	command, site := pythonTestEnvironment(t, source, filepath.Join(source, ".venv"))
 	writeCLIFile(t, filepath.Join(source, "src", "sample.py"), "value = 'original'\n")
 	writeCLIFile(t, filepath.Join(snapshot, "src", "sample.py"), "value = 'reviewed'\n")
+	writeCLIFile(t, filepath.Join(snapshot, "src", "logging.py"), "raise AssertionError('shadowed stdlib')\n")
 	writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "src")+"\n")
 	// Stand in for pytest so the real Python import machinery runs offline.
-	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import sample\n    print(sample.value)\n    return 0\n")
+	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import logging, sample\n    print(sample.value)\n    return 0\n")
 	run := func() (string, error) {
 		cmd := exec.Command(command[0], command[1:]...)
 		cmd.Dir = snapshot
@@ -301,6 +307,33 @@ func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
 	if got, err := run(); err != nil || got != "reviewed" {
 		t.Fatalf("editable check = %q, %v", got, err)
 	}
+	t.Run("case alias", func(t *testing.T) {
+		alias := filepath.Join(filepath.Dir(source), "CHECKOUT", "src")
+		if _, err := os.Stat(alias); os.IsNotExist(err) {
+			t.Skip("case-sensitive filesystem")
+		}
+		writeCLIFile(t, filepath.Join(site, "editable.pth"), alias+"\n")
+		if got, err := run(); err != nil || got != "reviewed" {
+			t.Fatalf("case alias = %q, %v", got, err)
+		}
+	})
+	t.Run("retargeted symlink", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("requires directory symlinks")
+		}
+		for _, item := range []struct{ root, target string }{{source, "v1"}, {snapshot, "v2"}} {
+			writeCLIFile(t, filepath.Join(item.root, item.target, "sample.py"), "value = '"+item.target+"'\n")
+			if err := os.Symlink(item.target, filepath.Join(item.root, "link")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeCLIFile(t, filepath.Join(snapshot, "v1", "sample.py"), "value = 'old'\n")
+		writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "link")+"\n")
+		if got, err := run(); err != nil || got != "v2" {
+			t.Fatalf("retargeted symlink = %q, %v", got, err)
+		}
+	})
+	writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "src")+"\n")
 	if err := os.Remove(filepath.Join(snapshot, "src", "sample.py")); err != nil {
 		t.Fatal(err)
 	}
@@ -312,5 +345,43 @@ func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
 	writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "src")+"\nimport sample\n")
 	if got, err := run(); err == nil || !strings.Contains(got, "original checkout") {
 		t.Fatalf("checkout import accepted: %q, %v", got, err)
+	}
+	writeCLIFile(t, filepath.Join(source, "src", "sample_ns", "data"), "original")
+	writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "src")+"\nimport sample_ns\n")
+	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import sample_ns\n    return 0\n")
+	if got, err := run(); err == nil || !strings.Contains(got, "original checkout") {
+		t.Fatalf("checkout namespace accepted: %q, %v", got, err)
+	}
+}
+
+func TestPythonCheckAllowsNestedSnapshotAndEnvironmentAtRoot(t *testing.T) {
+	source := t.TempDir()
+	snapshot := filepath.Join(source, "tmp", "clone")
+	_, site := pythonTestEnvironment(t, source, source)
+	cfg, _, err := applyValidationProfiles(context.Background(), gitx.Repo{Root: source}, model.Target{}, config.Defaults(), nil, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := cfg.Checks[0].Command
+	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import example\n    return 0\n")
+	writeCLIFile(t, filepath.Join(snapshot, "example.py"), "value = 'reviewed'\n")
+	cmd := exec.Command(command[0], command[1:]...)
+	cmd.Dir = snapshot
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("nested snapshot or environment library rejected: %v: %s", err, out)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// The check must still reject a link inside that clone to a source file.
+	writeCLIFile(t, filepath.Join(source, "original.py"), "value = 'original'\n")
+	if err := os.Symlink(filepath.Join(source, "original.py"), filepath.Join(snapshot, "escaped.py")); err != nil {
+		t.Fatal(err)
+	}
+	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import escaped\n    print(escaped.value)\n    return 0\n")
+	cmd = exec.Command(command[0], command[1:]...)
+	cmd.Dir = snapshot
+	if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("original checkout")) {
+		t.Fatalf("link back to the source accepted: %v: %s", err, out)
 	}
 }
