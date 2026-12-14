@@ -308,6 +308,26 @@ func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
 	if got, err := run(); err != nil || got != "reviewed" {
 		t.Fatalf("editable check = %q, %v", got, err)
 	}
+	t.Run("in-tree standard library", func(t *testing.T) {
+		// Simulate a managed Python distribution under the source checkout
+		// without requiring a second Python installation on the host.
+		lib := filepath.Join(source, ".tools", "lib")
+		writeCLIFile(t, filepath.Join(lib, "managed_runtime.py"), "value = 'toolchain'\n")
+		const setup = `import sys, sysconfig
+lib = sys.argv.pop()
+get = sysconfig.get_path
+sysconfig.get_path = lambda name: lib if name == 'stdlib' else get(name)
+sys.path.insert(0, lib)
+`
+		cmd := exec.Command(command[0], "-I", "-c", setup+snapshotPytest, source, lib)
+		cmd.Dir = snapshot
+		writeCLIFile(t, filepath.Join(snapshot, "managed_runtime_test.py"), "import managed_runtime\n")
+		writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import managed_runtime_test\n    return 0\n")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("managed library redirected into clone: %v: %s", err, out)
+		}
+		writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import logging, sample\n    print(sample.value)\n    return 0\n")
+	})
 	t.Run("case alias", func(t *testing.T) {
 		alias := filepath.Join(filepath.Dir(source), "CHECKOUT", "src")
 		if _, err := os.Stat(alias); os.IsNotExist(err) {

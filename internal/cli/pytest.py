@@ -9,7 +9,7 @@ snapshot = Path.cwd()
 # The snapshot, the environment or both can be inside the checkout. A venv
 # can even have the checkout itself as its prefix. Exempt just its libraries.
 excluded = [snapshot.stat()]
-for name in ("purelib", "platlib"):
+for name in ("stdlib", "platstdlib", "purelib", "platlib"):
     library = Path(sysconfig.get_path(name))
     if library.is_dir():
         excluded.append(library.stat())
