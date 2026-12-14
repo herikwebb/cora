@@ -1645,12 +1645,18 @@ func readReport(path string) (model.ReviewReport, error) {
 // Fresh responses must include the nullable key. Saved reports and recovery
 // checkpoints may predate it and use the ordinary model decoder.
 func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(contents, &fields); err != nil {
+	fields, err := requiredReportFields(contents, "review report", "reassessments", "findings")
+	if err != nil {
 		return model.ReviewReport{}, err
 	}
-	if _, ok := fields["reassessments"]; !ok {
-		return model.ReviewReport{}, errors.New("review report is missing reassessments")
+	var findings []json.RawMessage
+	if err := json.Unmarshal(fields["findings"], &findings); err != nil {
+		return model.ReviewReport{}, fmt.Errorf("invalid findings: %w", err)
+	}
+	for i, finding := range findings {
+		if _, err := requiredReportFields(finding, fmt.Sprintf("finding %d", i), "change_relation"); err != nil {
+			return model.ReviewReport{}, err
+		}
 	}
 	var report model.ReviewReport
 	if err := json.Unmarshal(contents, &report); err != nil {

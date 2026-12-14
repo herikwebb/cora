@@ -26,12 +26,9 @@ func loadFollowUp(store record.Store, id, identity string, choices []string) (*m
 	if manifest.FinishedAt.IsZero() || manifest.DecisionHash == "" {
 		return nil, fmt.Errorf("run %s has no finished, verifiable decision", run.ID)
 	}
-	if err := store.ValidateReviewArtifacts(run, manifest); err != nil {
-		return nil, fmt.Errorf("validate prior run %s: %w", run.ID, err)
-	}
-	decision, err := record.LoadDecision(run)
+	decision, err := store.LoadVerifiedDecision(run, manifest)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate prior run %s: %w", run.ID, err)
 	}
 	return followUpContext(decision, choices)
 }
@@ -42,23 +39,7 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 	}
 	if prior := decision.FollowUp; prior != nil {
 		history.AcceptedDesigns = slices.Clone(prior.AcceptedDesigns)
-		// Preserve unresolved verification requirements across reclassification
-		// and moves without changing the current reviewers' findings.
-		pending := make(map[string]bool)
-		for _, entry := range prior.Unresolved {
-			if entry.NeedsFollowUpEvidence() {
-				pending[entry.CurrentID] = true
-				for _, id := range entry.AdditionalCurrentIDs {
-					pending[id] = true
-				}
-			}
-		}
-		for i, finding := range history.Findings {
-			if pending[finding.ID] {
-				history.Findings[i].RequiresVerification = true
-			}
-			history.Findings[i].ID = prior.ComparisonID(finding.ID)
-		}
+		history.Findings = continuedFindings(prior, history.Findings)
 		// A silent or interrupted pass cannot make an old concern disappear.
 		for _, entry := range prior.Unverified {
 			entry.Previous.RequiresVerification = entry.NeedsFollowUpEvidence()
@@ -83,6 +64,38 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 		})
 	}
 	return history, nil
+}
+
+// A consensus row can combine independent earlier issues. Keep each
+// original claim and ID available for its own reassessment and design choice.
+func continuedFindings(prior *model.FollowUpReport, current []model.ConsolidatedFinding) []model.ConsolidatedFinding {
+	byCurrent := make(map[string][]model.ConsolidatedFinding)
+	for _, entry := range prior.Unresolved {
+		entry.Previous.RequiresVerification = entry.NeedsFollowUpEvidence()
+		byCurrent[entry.CurrentID] = append(byCurrent[entry.CurrentID], entry.Previous)
+		for _, id := range entry.AdditionalCurrentIDs {
+			byCurrent[id] = append(byCurrent[id], entry.Previous)
+		}
+	}
+	seen := make(map[string]bool)
+	next := make([]model.ConsolidatedFinding, 0, len(current))
+	for _, finding := range current {
+		previous := byCurrent[finding.ID]
+		if len(previous) < 2 {
+			if len(previous) == 1 && previous[0].RequiresVerification {
+				finding.RequiresVerification = true
+			}
+			finding.ID = prior.ComparisonID(finding.ID)
+			previous = []model.ConsolidatedFinding{finding}
+		}
+		for _, issue := range previous {
+			if !seen[issue.ID] {
+				next = append(next, issue)
+				seen[issue.ID] = true
+			}
+		}
+	}
+	return next
 }
 
 func printFollowUp(w io.Writer, report *model.FollowUpReport) {

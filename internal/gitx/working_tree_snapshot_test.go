@@ -280,3 +280,38 @@ func TestBulkIndexRemovalsDoNotBecomeCommandArguments(t *testing.T) {
 		t.Fatalf("bulk comparison changed the real index: %v", err)
 	}
 }
+
+func TestIsolatedCloneUsesOnlyProtectedOwnershipExceptions(t *testing.T) {
+	ctx := context.Background()
+	root, err := filepath.EvalSymlinks(newGitRepository(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := Repo{Root: root}
+	dir := newGitRepository(t)
+	env, err := isolatedGitEnvironment(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise Git's actual ownership checks without changing file owners.
+	env = append(env, "GIT_TEST_ASSUME_DIFFERENT_OWNER=1")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	dest := filepath.Join(dir, "clone")
+	if _, err := gitBytesEnv(ctx, dir, env, "clone", "--no-checkout", "--no-hardlinks", "--", root, dest); err == nil {
+		t.Skip("Git does not simulate ownership checks on local clones")
+	}
+	gitTest(t, dir, "config", "--global", "--add", "safe.directory", "*")
+	gitTest(t, dir, "config", "--global", "--add", "safe.directory", "")
+	gitTest(t, dir, "config", "--local", "--add", "safe.directory", "*")
+	if err := repo.isolatedClone(ctx, dir, env, dest, "--no-hardlinks"); err == nil {
+		t.Fatal("an empty global reset or a repository-local exception granted trust")
+	}
+	gitTest(t, dir, "config", "--global", "--add", "safe.directory", filepath.Join(root, ".git"))
+	if err := repo.isolatedClone(ctx, dir, env, dest, "--no-hardlinks"); err != nil {
+		t.Fatalf("explicit ownership exception lost: %v", err)
+	}
+	if err := repo.isolatedClone(ctx, dir, env, filepath.Join(dir, "shared"), "--local", "--shared"); err != nil {
+		t.Fatalf("explicit ownership exception lost for replacement check: %v", err)
+	}
+}

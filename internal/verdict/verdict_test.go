@@ -280,6 +280,18 @@ func TestDisprovalReconcilesClassificationsWithoutEditingReports(t *testing.T) {
 	}
 }
 
+func TestDisprovalClearsEchoedChangeAttribution(t *testing.T) {
+	for _, relation := range []string{model.ChangeRegression, model.ChangePreExisting} {
+		findings := []model.ConsolidatedFinding{{ID: "F1", ChangeRelation: relation}}
+		exams := []model.CrossExamination{{FindingID: "F1", Status: "completed", Disposition: "disproved", ChangeRelation: relation}}
+		_, rejected, _ := applyCrossExaminations(findings, exams, false)
+		if len(rejected) != 1 || rejected[0].ChangeRelation != model.ChangeUncertain ||
+			findings[0].ChangeRelation != relation || exams[0].ChangeRelation != relation {
+			t.Fatalf("disproved %q attribution = %+v, original = %+v, examination = %+v", relation, rejected, findings, exams)
+		}
+	}
+}
+
 func TestCrossExaminationDemotionRespectsBlockingPolicy(t *testing.T) {
 	reporter := completedReview("codex", "request_changes")
 	reporter.Report.Findings = []model.Finding{blockingFinding("C1")}

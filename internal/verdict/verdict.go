@@ -295,9 +295,7 @@ func applyCrossExaminations(findings []model.ConsolidatedFinding, examinations [
 			if finding.Kind == model.KindDefect {
 				finding.Kind = model.KindUncertain
 			}
-			if finding.ChangeRelation == model.ChangeRegression {
-				finding.ChangeRelation = model.ChangeUncertain
-			}
+			finding.ChangeRelation = model.ChangeUncertain
 			rejected = append(rejected, finding)
 		default:
 			incomplete = true

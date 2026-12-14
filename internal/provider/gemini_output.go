@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -155,49 +155,16 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 }
 
 func geminiReportObject(contents []byte, location string, required, nullable []string) (map[string]json.RawMessage, error) {
-	allowed := make(map[string]bool, len(required))
-	for _, field := range required {
-		allowed[field] = true
+	fields, err := requiredReportFields(contents, location, required...)
+	if err != nil {
+		return nil, err
 	}
-	allowsNull := make(map[string]bool, len(nullable))
-	for _, field := range nullable {
-		allowsNull[field] = true
-	}
-	decoder := json.NewDecoder(bytes.NewReader(contents))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, fmt.Errorf("%s must be an object", location)
-	}
-	fields := make(map[string]json.RawMessage, len(required))
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		field, ok := token.(string)
-		if !ok || !allowed[field] {
+	for field, raw := range fields {
+		if !slices.Contains(required, field) {
 			return nil, fmt.Errorf("%s contains unknown field %q", location, field)
 		}
-		if _, found := fields[field]; found {
-			return nil, fmt.Errorf("%s contains duplicate field %q", location, field)
-		}
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, err
-		}
-		if !allowsNull[field] && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if !slices.Contains(nullable, field) && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return nil, fmt.Errorf("%s.%s cannot be null", location, field)
-		}
-		fields[field] = raw
-	}
-	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-		return nil, fmt.Errorf("%s has an invalid object boundary", location)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, fmt.Errorf("%s has trailing content", location)
-	}
-	for _, field := range required {
-		if _, found := fields[field]; !found {
-			return nil, fmt.Errorf("%s is missing required field %q", location, field)
 		}
 	}
 	return fields, nil
