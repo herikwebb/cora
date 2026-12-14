@@ -152,20 +152,21 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, _, result := processx.Capture(versionCtx, path, dir, env, "--version")
 		cancel()
+		candidate := cliStatus{Tool: path, ModelSupport: "unknown"}
 		if err := ctx.Err(); err != nil {
-			return selected, err
+			return codexSelection{cliStatus: candidate}, err
 		}
 		if result.Err != nil {
 			// An explicitly selected wrapper may only support login and
 			// exec. Never skip its login check or ignore caller cancellation.
 			if pinned && (result.ExitCode > 0 || errors.Is(result.Err, context.DeadlineExceeded)) {
-				return codexSelection{cliStatus: cliStatus{Tool: path, ModelSupport: "unknown"}}, nil
+				return codexSelection{cliStatus: candidate}, nil
 			}
-			failed.cliStatus = cliStatus{Tool: path, ModelSupport: "unknown"}
+			failed.cliStatus = candidate
 			versionErr = fmt.Errorf("could not run Codex --version with %s: %w", path, result.Err)
 			continue
 		}
-		candidate := cliStatus{Tool: path, ToolVersion: strings.TrimSpace(string(out)), ModelSupport: "unknown"}
+		candidate.ToolVersion = strings.TrimSpace(string(out))
 		version := codexVersion(candidate.ToolVersion)
 		// Avoid invoking additional subcommands on unrecognized wrappers.
 		if version != "" {
@@ -233,7 +234,11 @@ func (s codexSelection) authenticate(ctx context.Context, dir string, env []stri
 		if ctx.Err() != nil {
 			return primary, ctx.Err()
 		}
-		if status, loginErr := codexLogin(ctx, candidate, dir, env, allowAPIBilling); loginErr == nil {
+		status, loginErr := codexLogin(ctx, candidate, dir, env, allowAPIBilling)
+		if ctx.Err() != nil {
+			return status, ctx.Err()
+		}
+		if loginErr == nil {
 			return status, nil
 		}
 	}

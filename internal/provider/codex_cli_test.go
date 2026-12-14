@@ -482,3 +482,43 @@ esac
 		t.Fatalf("trusted interpreter rejected: %+v, %v", got, err)
 	}
 }
+
+func TestCodexDeadlineIdentifiesInterruptedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	for _, phase := range []string{"first version", "next version", "fallback login"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			earlier := fakeCodexCatalog(t, "0.177.4", "invalid")
+			slow := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(slow, []byte("#!/bin/sh\necho \"$*\" > \"$0.called\"\nexec /bin/sleep 10\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			want := "--version"
+			var got cliStatus
+			var err error
+			if phase == "fallback login" {
+				want = "login status"
+				selection := codexSelection{cliStatus: cliStatus{Tool: earlier}, alternatives: []cliStatus{{Tool: slow}}}
+				got, err = selection.authenticate(ctx, dir, nil, false)
+			} else {
+				paths := []string{slow}
+				if phase == "next version" {
+					paths = []string{earlier, slow}
+				}
+				selection, lookupErr := selectCodex(ctx, paths, dir, nil, "m", "high", false)
+				got, err = selection.cliStatus, lookupErr
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || got.Tool != slow {
+				t.Fatalf("deadline associated with wrong executable: %+v, %v", got, err)
+			}
+			if called, err := os.ReadFile(slow + ".called"); err != nil || strings.TrimSpace(string(called)) != want {
+				t.Fatalf("expected interrupted %q, got %q, %v", want, called, err)
+			}
+		})
+	}
+}
