@@ -72,9 +72,11 @@ executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with
 `codex debug models --bundled`. A listed model with an incompatible effort
-stops that reviewer before a model request. Unlisted models and unavailable
-catalogs remain unverified because account access and custom API models can
-differ from the bundled catalog.
+stops that reviewer before a model request unless a newer CLI has an
+unreadable catalog. In that case CORA uses the newer CLI with compatibility
+marked unknown. Unlisted models and unavailable catalogs remain unverified
+because account access and custom API models can differ from the bundled
+catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 Codex also accepts `none`, `minimal`, and `ultra`. Ultra runs keep their session

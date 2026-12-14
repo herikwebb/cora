@@ -96,7 +96,12 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 	if result.Err != nil || json.Unmarshal(data, &catalog) != nil || len(catalog.Models) == 0 {
 		return "unknown"
 	}
+	completeSlugs := true
 	for _, entry := range catalog.Models {
+		if strings.TrimSpace(entry.Slug) == "" {
+			completeSlugs = false
+			continue
+		}
 		if entry.Slug != model {
 			continue
 		}
@@ -121,6 +126,9 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 		}
 		return "unsupported"
 	}
+	if !completeSlugs {
+		return "unknown"
+	}
 	// Remote and API models may be available before they ship in the CLI.
 	return "unlisted"
 }
@@ -131,11 +139,13 @@ type codexSelection struct {
 }
 
 func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string, pinned bool) (codexSelection, error) {
-	var selected, failed codexSelection
+	var selected, failed, newestUnknown codexSelection
 	var compatible []cliStatus
 	var newest string
 	var versionErr error
-	rank := map[string]int{"unknown": 2, "unlisted": 2, "unsupported": 1}
+	// A missing model must never mask an explicit incompatibility in
+	// a CLI that knows the model.
+	rank := map[string]int{"unsupported": 2, "unknown": 1, "unlisted": 1}
 	for _, path := range paths {
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, _, result := processx.Capture(versionCtx, path, dir, env, "--version")
@@ -163,6 +173,9 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 			compatible = append(compatible, candidate)
 			continue
 		}
+		if candidate.ModelSupport == "unknown" && semver.Compare(version, codexVersion(newestUnknown.ToolVersion)) > 0 {
+			newestUnknown.cliStatus = candidate
+		}
 		if rank[candidate.ModelSupport] > rank[selected.ModelSupport] ||
 			(rank[candidate.ModelSupport] == rank[selected.ModelSupport] && newest != "" && semver.Compare(version, newest) > 0) {
 			selected.cliStatus, newest = candidate, version
@@ -180,6 +193,11 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		return failed, versionErr
 	}
 	if selected.ModelSupport == "unsupported" {
+		// A newer release may use an unfamiliar catalog format. In that
+		// case the older CLI's effort list cannot rule out support.
+		if semver.Compare(codexVersion(newestUnknown.ToolVersion), newest) > 0 {
+			return newestUnknown, ctx.Err()
+		}
 		return selected, fmt.Errorf("%s (%s) does not list effort %q for model %q; update Codex or select a supported effort", selected.Tool, selected.ToolVersion, effort, model)
 	}
 	return selected, ctx.Err()

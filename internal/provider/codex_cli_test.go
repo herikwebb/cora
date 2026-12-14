@@ -76,12 +76,40 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 	if err != nil || got.ModelSupport != "unlisted" || got.Tool != newer {
 		t.Fatalf("unlisted model = %+v, %v", got, err)
 	}
+	for _, paths := range [][]string{{limited, unknown}, {unknown, limited, unlisted}} {
+		got, err = selectCodex(t.Context(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
+		if err != nil || got.Tool != unknown || got.ModelSupport != "unknown" {
+			t.Fatalf("older catalog blocked a newer CLI: %+v, %v", got, err)
+		}
+	}
+	for _, paths := range [][]string{
+		{unlisted, limited},
+		{limited, fakeCodexCatalog(t, "0.200.0", `{"models":[{"slug":"another-model"}]}`)},
+		{limited, fakeCodexCatalog(t, "0.181.0", "invalid")},
+		{fakeCodexCatalog(t, "0.177.4", "invalid"), limited},
+	} {
+		got, err = selectCodex(t.Context(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
+		if err == nil || got.Tool != limited || got.ModelSupport != "unsupported" {
+			t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
+		}
+	}
 	if _, err := codexCandidates("missing-wrapper", paths); err == nil {
 		t.Fatal("missing custom command fell back to bundled Codex")
 	}
 	pinned, err := codexCandidates(old, paths)
 	if err != nil || !slices.Equal(pinned, []string{old}) {
 		t.Fatalf("explicit path must pin the executable, got %v, %v", pinned, err)
+	}
+}
+
+func TestSelectCodexDoesNotInferAbsenceFromUnreadableSlugs(t *testing.T) {
+	limited := fakeCodexCatalog(t, "0.181.0", `{"models":[{"slug":"model","supported_reasoning_levels":[{"effort":"low"}]}]}`)
+	for _, models := range []string{`[null]`, `[{"id":"model"}]`, `[{"slug":"other"},{"slug":" "}]`} {
+		newer := fakeCodexCatalog(t, "0.200.0", `{"models":`+models+`}`)
+		got, err := selectCodex(t.Context(), []string{newer, limited}, t.TempDir(), nil, "model", "high", false)
+		if err != nil || got.Tool != newer || got.ModelSupport != "unknown" {
+			t.Errorf("models %s: got %+v, %v", models, got, err)
+		}
 	}
 }
 
@@ -153,7 +181,7 @@ case "$1" in
   login) ` + login + ` ;;
   exec)
     while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
+    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reassessments":null,"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
   *) exit 3 ;;
 esac
 `
