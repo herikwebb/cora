@@ -47,7 +47,7 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		case entry.CurrentID != "":
 			matched[entry.CurrentID] = true
 			report.Unresolved = append(report.Unresolved, entry)
-		case slices.ContainsFunc(prior.AcceptedDesigns, func(d model.DesignDecision) bool { return d.FindingID == old.ID }):
+		case old.Kind != model.KindDefect && slices.ContainsFunc(prior.AcceptedDesigns, func(d model.DesignDecision) bool { return d.FindingID == old.ID }):
 			// A human choice has its own category and never proves a fix.
 		case allResolved && len(entry.Assessments) > 0:
 			report.Resolved = append(report.Resolved, entry)

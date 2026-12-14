@@ -274,6 +274,35 @@ func TestCrossExaminationDemotionRespectsBlockingPolicy(t *testing.T) {
 	}
 }
 
+func TestCrossExaminationClassificationsRequireAgreement(t *testing.T) {
+	original := model.ConsolidatedFinding{ID: "issue", Severity: "major", Kind: model.KindDefect, ChangeRelation: model.ChangeRegression}
+	for _, tc := range []struct{ disposition, severity, kind, relation, wantKind, wantRelation string }{
+		{"demoted", "minor", model.KindDefect, model.ChangePreExisting, model.KindDefect, model.ChangeUncertain},
+		{"confirmed", "major", model.KindUncertain, model.ChangeRegression, model.KindUncertain, model.ChangeRegression},
+		{"confirmed", "major", "", "", model.KindUncertain, model.ChangeUncertain},
+	} {
+		examination := model.CrossExamination{
+			FindingID: original.ID, Status: "completed", Reviewer: "claude-cross-examination",
+			Disposition: tc.disposition, EffectiveSeverity: tc.severity, Kind: tc.kind, ChangeRelation: tc.relation,
+		}
+		open, _, incomplete := applyCrossExaminations([]model.ConsolidatedFinding{original}, []model.CrossExamination{examination}, false)
+		if incomplete || len(open) != 1 || open[0].Kind != tc.wantKind || open[0].ChangeRelation != tc.wantRelation {
+			t.Fatalf("examiner %+v produced %+v", examination, open)
+		}
+	}
+}
+
+func TestCarriedLegacyFindingGetsLabelsOnlyInNewConsensus(t *testing.T) {
+	old := []model.ConsolidatedFinding{{ID: "legacy", Severity: "minor"}}
+	merged := mergeCarriedFindings(nil, old)
+	if len(merged) != 1 || merged[0].Kind != model.KindUncertain || merged[0].ChangeRelation != model.ChangeUncertain {
+		t.Fatalf("missing classification defaults: %+v", merged)
+	}
+	if old[0].Kind != "" || old[0].ChangeRelation != "" {
+		t.Fatalf("changed legacy finding: %+v", old)
+	}
+}
+
 func TestCrossExaminationConfirmedOrIncompleteFailsClosed(t *testing.T) {
 	reporter := completedReview("codex", "request_changes")
 	reporter.Report.Findings = []model.Finding{blockingFinding("C1")}

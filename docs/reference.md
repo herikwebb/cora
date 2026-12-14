@@ -136,6 +136,19 @@ An approval with minor or note findings displays as
 `APPROVED WITH NON-BLOCKING FINDINGS`. Its machine state remains `approved`
 and its exit code remains `0`.
 
+### Defects and design preferences
+
+For each finding, `kind` describes the evidence. A `demonstrated_defect`
+identifies a failing behavior through a reproduction or a concrete code path.
+A `design_preference` describes a trade-off without a demonstrated failure.
+Unverified suspicions, missing classifications and conflicting assessments
+appear as `uncertain`. The consolidated report shows the kind alongside
+severity and confidence. Approval rules still use severity and reviewer votes.
+
+Use [a follow-up](workflows.md#follow-up-after-making-changes) to record an
+accepted design choice. Recording a rationale leaves a demonstrated defect
+visible until reviewers verify a fix.
+
 ### Relationship to the change
 
 Each reviewer compares the same behavior at the base revision and in the

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -730,7 +731,18 @@ Inspection evidence:
 // an omitted path would otherwise let finalization strengthen an incomplete or
 // request-changes result into an approval.
 func validateClaudeFinalization(candidate, finalized model.ReviewReport) error {
-	if !reflect.DeepEqual(candidate, finalized) {
+	// Finding.MarshalJSON supplies "uncertain" for missing checkpoint labels.
+	// Compare those same defaults without changing the original evidence.
+	normalized := func(report model.ReviewReport) model.ReviewReport {
+		report.Findings = slices.Clone(report.Findings)
+		for i := range report.Findings {
+			f := &report.Findings[i]
+			f.Kind = cmp.Or(f.Kind, model.KindUncertain)
+			f.ChangeRelation = cmp.Or(f.ChangeRelation, model.ChangeUncertain)
+		}
+		return report
+	}
+	if !reflect.DeepEqual(normalized(candidate), normalized(finalized)) {
 		return errors.New("finalizer changed the preserved inspection report")
 	}
 	return nil
@@ -1674,6 +1686,11 @@ func validateReport(report model.ReviewReport) error {
 		case "blocker", "major", "minor", "note":
 		default:
 			return fmt.Errorf("finding %d has invalid severity %q", i, finding.Severity)
+		}
+		switch finding.Kind {
+		case "", model.KindDefect, model.KindPreference, model.KindUncertain:
+		default:
+			return fmt.Errorf("finding %d has invalid kind %q", i, finding.Kind)
 		}
 		switch finding.ChangeRelation {
 		case "", model.ChangeRegression, model.ChangePreExisting, model.ChangeUncertain:

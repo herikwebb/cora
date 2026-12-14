@@ -255,3 +255,20 @@ func TestGeminiChangeRelation(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiFindingKind(t *testing.T) {
+	for _, kind := range []string{"demonstrated_defect", "design_preference", "uncertain", "unrecognized"} {
+		finding := strings.Replace(geminiValidFinding, `"id":`, `"kind":"`+kind+`","id":`, 1)
+		input := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+finding+`]`, 1)
+		report, err := parseGeminiReportText(input)
+		if kind == "unrecognized" {
+			if err == nil {
+				t.Fatal("accepted invalid finding kind")
+			}
+			continue
+		}
+		if err != nil || len(report.Findings) != 1 || report.Findings[0].Kind != kind {
+			t.Fatalf("kind %q: got %+v, %v", kind, report.Findings, err)
+		}
+	}
+}

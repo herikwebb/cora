@@ -103,7 +103,7 @@ func printFollowUp(w io.Writer, report *model.FollowUpReport) {
 		items := groups[group.label]
 		fmt.Fprintf(w, "  %s (%d)\n", group.name, len(items))
 		for _, f := range items {
-			fmt.Fprintf(w, "    %s %s:%d %s\n", f.ID, f.File, f.Line, f.Claim)
+			fmt.Fprintf(w, "    %s %s:%d %s (%s, %.0f%% confidence)\n", f.ID, f.File, f.Line, f.Claim, findingKindLabel(f.Kind), f.Confidence*100)
 		}
 	}
 	fmt.Fprintf(w, "  Accepted design decisions (%d)\n", len(report.AcceptedDesigns))

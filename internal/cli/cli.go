@@ -1726,11 +1726,26 @@ func changeRelationLabel(relation string) string {
 	}
 }
 
+func findingKindLabel(kind string) string {
+	switch kind {
+	case model.KindDefect:
+		return "demonstrated defect"
+	case model.KindPreference:
+		return "design preference"
+	default:
+		return "uncertain"
+	}
+}
+
+func printFindingClassification(writer io.Writer, kind, relation string, confidence float64) {
+	fmt.Fprintf(writer, "    Kind: %s\n    Confidence: %.0f%%\n    Relation to change: %s\n",
+		findingKindLabel(kind), confidence*100, changeRelationLabel(relation))
+}
+
 func printReviewerFindings(writer io.Writer, findings []model.Finding) {
 	for _, finding := range findings {
 		fmt.Fprintf(writer, "  [Severity: %s] %s:%d %s\n", findingSeverityLabel(finding.Severity), finding.File, finding.Line, finding.Claim)
-		fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
-		fmt.Fprintf(writer, "    Relation to change: %s\n", changeRelationLabel(finding.ChangeRelation))
+		printFindingClassification(writer, finding.Kind, finding.ChangeRelation, finding.Confidence)
 		fmt.Fprintf(writer, "    Evidence: %s\n", finding.Evidence)
 		fmt.Fprintf(writer, "    Suggested fix: %s\n", finding.SuggestedFix)
 	}
@@ -1748,8 +1763,7 @@ func printConsolidatedDetails(writer io.Writer, decision model.Decision) {
 			if finding.ID != "" {
 				fmt.Fprintf(writer, "    Finding ID: %s\n", finding.ID)
 			}
-			fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
-			fmt.Fprintf(writer, "    Relation to change: %s\n", changeRelationLabel(finding.ChangeRelation))
+			printFindingClassification(writer, finding.Kind, finding.ChangeRelation, finding.Confidence)
 			if len(finding.CarriedFromRunIDs) > 0 {
 				fmt.Fprintf(writer, "    Carried from runs: %s\n", strings.Join(finding.CarriedFromRunIDs, ", "))
 			}
@@ -1770,8 +1784,7 @@ func printConsolidatedDetails(writer io.Writer, decision model.Decision) {
 		fmt.Fprintln(writer, "\nDisproved findings:")
 		for _, finding := range decision.RejectedFindings {
 			fmt.Fprintf(writer, "  [Original severity: %s] %s:%d %s\n", findingSeverityLabel(finding.OriginalSeverity), finding.File, finding.Line, finding.Claim)
-			fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
-			fmt.Fprintf(writer, "    Relation to change: %s\n", changeRelationLabel(finding.ChangeRelation))
+			printFindingClassification(writer, finding.Kind, finding.ChangeRelation, finding.Confidence)
 			if len(finding.CarriedFromRunIDs) > 0 {
 				fmt.Fprintf(writer, "    Carried from runs: %s\n", strings.Join(finding.CarriedFromRunIDs, ", "))
 			}
@@ -2040,10 +2053,13 @@ func printDecision(decision model.Decision) {
 	}
 	fmt.Printf("Findings: %s\n", formatDecisionFindingSummary(decision))
 	if len(decision.Findings) > 0 {
-		counts := make(map[string]int)
+		counts, kinds := make(map[string]int), make(map[string]int)
 		for _, f := range decision.Findings {
 			counts[changeRelationLabel(f.ChangeRelation)]++
+			kinds[findingKindLabel(f.Kind)]++
 		}
+		fmt.Printf("Finding types: demonstrated defects=%d, design preferences=%d, uncertain=%d\n",
+			kinds["demonstrated defect"], kinds["design preference"], kinds["uncertain"])
 		fmt.Printf("Relation to change: regressions=%d, pre-existing=%d, uncertain=%d\n",
 			counts["regression"], counts["pre-existing"], counts["uncertain"])
 	}

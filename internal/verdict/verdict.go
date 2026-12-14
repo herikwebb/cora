@@ -281,14 +281,12 @@ func applyCrossExaminations(findings []model.ConsolidatedFinding, examinations [
 			finding.Reachability = examination.Reachability
 		}
 		switch examination.Disposition {
-		case "confirmed":
+		case "confirmed", "demoted":
+			finding.Kind = consensusLabel(finding.Kind, examination.Kind)
+			finding.ChangeRelation = consensusLabel(finding.ChangeRelation, examination.ChangeRelation)
 			if examination.EffectiveSeverity != "" {
 				finding.Severity = examination.EffectiveSeverity
 			}
-			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
-			open = append(open, finding)
-		case "demoted":
-			finding.Severity = examination.EffectiveSeverity
 			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
 			open = append(open, finding)
 		case "disproved":
@@ -319,7 +317,7 @@ type findingWithReviewer struct {
 }
 
 // A more severe or confident reviewer does not settle a disagreement about
-// the cause of an issue. Leave the original evidence in the individual reports.
+// the nature or cause of an issue. Leave the original evidence in the individual reports.
 func consensusLabel(left, right string) string {
 	if left == "" || left != right {
 		return "uncertain"
@@ -341,6 +339,7 @@ func consolidateFindings(items []findingWithReviewer) []model.ConsolidatedFindin
 			consolidated = append(consolidated, model.ConsolidatedFinding{
 				ID: stableFindingID(item.finding), Severity: item.finding.Severity,
 				ChangeRelation: cmp.Or(item.finding.ChangeRelation, model.ChangeUncertain),
+				Kind:           cmp.Or(item.finding.Kind, model.KindUncertain),
 				Confidence:     item.finding.Confidence, File: item.finding.File, Line: item.finding.Line,
 				Claim: item.finding.Claim, Evidence: nonEmptyStrings(item.finding.Evidence),
 				SuggestedFixes: nonEmptyStrings(item.finding.SuggestedFix), Reviewers: []string{item.reviewer},
@@ -351,6 +350,7 @@ func consolidateFindings(items []findingWithReviewer) []model.ConsolidatedFindin
 		}
 		merged := &consolidated[match]
 		merged.ChangeRelation = consensusLabel(merged.ChangeRelation, item.finding.ChangeRelation)
+		merged.Kind = consensusLabel(merged.Kind, item.finding.Kind)
 		mergedRank := severityRank(merged.Severity)
 		candidateRank := severityRank(item.finding.Severity)
 		if candidateRank > mergedRank {
@@ -406,11 +406,14 @@ func mergeCarriedFindings(current, carried []model.ConsolidatedFinding) []model.
 			}
 		}
 		if match < 0 {
+			prior.Kind = cmp.Or(prior.Kind, model.KindUncertain)
+			prior.ChangeRelation = cmp.Or(prior.ChangeRelation, model.ChangeUncertain)
 			merged = append(merged, prior)
 			continue
 		}
 		finding := &merged[match]
 		finding.ChangeRelation = consensusLabel(finding.ChangeRelation, prior.ChangeRelation)
+		finding.Kind = consensusLabel(finding.Kind, prior.Kind)
 		if severityRank(prior.Severity) > severityRank(finding.Severity) {
 			finding.Severity = prior.Severity
 			finding.Claim = prior.Claim

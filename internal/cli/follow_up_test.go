@@ -169,3 +169,17 @@ func TestNewFollowUpFindingsAreGroupedByCause(t *testing.T) {
 		}
 	}
 }
+
+func TestFindingKindIsIndependentOfSeverityAndConfidence(t *testing.T) {
+	decision := model.Decision{Findings: []model.ConsolidatedFinding{
+		{ID: "a", Severity: "minor", Kind: model.KindDefect, Claim: "API fails", Confidence: .99},
+		{ID: "b", Severity: "minor", Kind: model.KindPreference, Claim: "Choose a different layout", Confidence: .55},
+	}}
+	var out bytes.Buffer
+	printConsolidatedDetails(&out, decision)
+	if strings.Count(out.String(), "Severity: Medium") != 2 ||
+		!strings.Contains(out.String(), "Kind: demonstrated defect\n    Confidence: 99%") ||
+		!strings.Contains(out.String(), "Kind: design preference\n    Confidence: 55%") {
+		t.Fatalf("missing distinct assessments: %s", out.String())
+	}
+}

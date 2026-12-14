@@ -110,7 +110,7 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 		location := fmt.Sprintf("findings[%d]", index)
 		finding, err := geminiReportObject(raw, location, []string{
 			"id", "severity", "confidence", "file", "line", "claim", "evidence", "suggested_fix", "disposition", "reachability",
-		}, []string{"disposition", "reachability"}, "change_relation")
+		}, []string{"disposition", "reachability"}, "change_relation", "kind")
 		if err != nil {
 			return model.ReviewReport{}, err
 		}

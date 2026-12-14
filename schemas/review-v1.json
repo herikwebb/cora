@@ -32,6 +32,7 @@
           "severity",
           "confidence",
           "change_relation",
+          "kind",
           "file",
           "line",
           "claim",
@@ -51,6 +52,11 @@
             "description": "Compare the same behavior at the base and in the target. Cite the comparison in evidence. If the comparison cannot be made, use uncertain.",
             "type": "string",
             "enum": ["regression", "pre_existing", "uncertain"]
+          },
+          "kind": {
+            "description": "A demonstrated defect has a reproducible failure or concrete code path to incorrect behavior. A design preference proposes a trade-off without demonstrating a failure. Otherwise use uncertain.",
+            "type": "string",
+            "enum": ["demonstrated_defect", "design_preference", "uncertain"]
           },
           "file": { "type": "string" },
           "line": { "type": "integer", "minimum": 0 },

@@ -1601,12 +1601,16 @@ func TestNormalizeCrossExaminationsDemotesExactCandidate(t *testing.T) {
 		Reviewer: "claude-cross-examination", Status: "completed",
 		Report: &model.ReviewReport{ContextComplete: true, Findings: []model.Finding{{
 			ID: "cora-123", Severity: "minor", Disposition: "demoted",
+			Kind: model.KindDefect, ChangeRelation: model.ChangePreExisting,
 			Evidence: "the sink receives a normalized constant rather than user input",
 		}}},
 	}}
 	examinations := normalizeCrossExaminations(candidates, results)
 	if len(examinations) != 1 || examinations[0].Status != "completed" || examinations[0].Disposition != "demoted" || examinations[0].EffectiveSeverity != "minor" {
 		t.Fatalf("normalized cross-examination = %#v", examinations)
+	}
+	if examinations[0].Kind != model.KindDefect || examinations[0].ChangeRelation != model.ChangePreExisting {
+		t.Fatalf("lost examiner classifications: %#v", examinations)
 	}
 }
 

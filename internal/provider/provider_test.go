@@ -395,6 +395,33 @@ func TestClaudeFinalizationMustPreserveCompleteRequestChangesEvidence(t *testing
 	}
 }
 
+func TestClaudeFinalizationPreservesCheckpointClassifications(t *testing.T) {
+	candidate := model.ReviewReport{Findings: []model.Finding{{ID: "legacy"}}}
+	contents, err := json.Marshal(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finalized model.ReviewReport
+	if err := json.Unmarshal(contents, &finalized); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateClaudeFinalization(candidate, finalized); err != nil {
+		t.Fatalf("exact checkpoint serialization rejected: %v", err)
+	}
+	if candidate.Findings[0].Kind != "" || candidate.Findings[0].ChangeRelation != "" {
+		t.Fatal("comparison mutated checkpoint")
+	}
+	finalized.Findings[0].Kind = model.KindPreference
+	if err := validateClaudeFinalization(candidate, finalized); err == nil {
+		t.Fatal("accepted a changed kind")
+	}
+	finalized.Findings[0].Kind = model.KindUncertain
+	finalized.Findings[0].ChangeRelation = model.ChangeRegression
+	if err := validateClaudeFinalization(candidate, finalized); err == nil {
+		t.Fatal("accepted a changed relation")
+	}
+}
+
 func TestCombineReviewerTelemetryIncludesBothEnforcedPhases(t *testing.T) {
 	combined := combineReviewerTelemetry(
 		reviewerTelemetry{Model: "opus", ModelSource: "provider", Usage: model.Usage{
