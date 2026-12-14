@@ -3,6 +3,7 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,7 +82,13 @@ func TestUncommittedIgnoresUnchangedUntrackedReplacement(t *testing.T) {
 	root := newGitRepository(t)
 	repo := Repo{Root: root}
 	opts := TargetOptions{Uncommitted: true}
+	gitTest(t, root, "config", "core.splitIndex", "true")
 	gitTest(t, root, "rm", "--cached", "app.txt")
+	shared := filepath.Join(root, ".git", "sharedindex.*")
+	before, err := filepath.Glob(shared)
+	if err != nil || len(before) == 0 {
+		t.Fatalf("set up split index: %v, %v", before, err)
+	}
 	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
 	if _, err := repo.ResolveTarget(ctx, opts); err == nil || !strings.Contains(err.Error(), "no net patch") || strings.Contains(err.Error(), "staged") {
 		t.Fatalf("expected an empty patch error without assuming the cause: %v", err)
@@ -98,6 +105,9 @@ func TestUncommittedIgnoresUnchangedUntrackedReplacement(t *testing.T) {
 	paths, err := repo.ChangedPaths(ctx, target)
 	if err != nil || !slices.Equal(paths, []string{"new.txt"}) {
 		t.Fatalf("changed paths: %v, %v", paths, err)
+	}
+	if after, err := filepath.Glob(shared); err != nil || !slices.Equal(after, before) {
+		t.Fatalf("comparison changed shared index files: %v -> %v, %v", before, after, err)
 	}
 	gitTest(t, root, "add", "app.txt")
 	if ok, err := repo.VerifyTarget(ctx, target); err != nil || ok {
@@ -209,5 +219,64 @@ func TestReplacementCheckAndReplayShareIsolatedGitSettings(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(workspace.Root, "app.txt")); err != nil || string(got) != text {
 			t.Fatalf("replacement = %q, %v, want %q", got, err, text)
 		}
+	}
+}
+
+func TestUntrackedFileReplacingGitlink(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo := Repo{Root: root}
+	head := gitTestOutput(t, root, "rev-parse", "HEAD")
+	gitTest(t, root, "update-index", "--add", "--cacheinfo", "160000", head, "module")
+	gitTest(t, root, "commit", "-m", "test(git): add a gitlink")
+	gitTest(t, root, "rm", "--cached", "module")
+	writeGitFile(t, filepath.Join(root, "module"), "regular file\n")
+	target, err := repo.ResolveTarget(ctx, TargetOptions{Uncommitted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := repo.PrepareDisposableWorkspace(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Close(ctx)
+	if got, err := os.ReadFile(filepath.Join(workspace.Root, "module")); err != nil || string(got) != "regular file\n" {
+		t.Fatalf("gitlink replacement = %q, %v", got, err)
+	}
+}
+
+func TestBulkIndexRemovalsDoNotBecomeCommandArguments(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo := Repo{Root: root}
+	dir := strings.Repeat("long", 40)
+	if runtime.GOOS != "windows" {
+		dir = filepath.Join(dir, dir, dir, dir)
+	}
+	if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Individual path exclusions would exceed macOS's argument limit.
+	for i := range 1700 {
+		writeGitFile(t, filepath.Join(root, dir, fmt.Sprintf("file-%04d", i)), "same\n")
+	}
+	gitTest(t, root, "add", dir)
+	gitTest(t, root, "commit", "-m", "test(git): track many files with long paths")
+	gitTest(t, root, "rm", "-r", "--cached", dir)
+	writeGitFile(t, filepath.Join(root, "app.txt"), "actual change\n")
+	before, err := os.ReadFile(filepath.Join(root, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := repo.ResolveTarget(ctx, TargetOptions{Uncommitted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := repo.ChangedPaths(ctx, target)
+	if err != nil || !slices.Equal(paths, []string{"app.txt"}) {
+		t.Fatalf("changed paths = %d, %v", len(paths), err)
+	}
+	if after, err := os.ReadFile(filepath.Join(root, ".git", "index")); err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("bulk comparison changed the real index: %v", err)
 	}
 }
