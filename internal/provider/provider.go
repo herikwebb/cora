@@ -1086,8 +1086,20 @@ func preparePrivateFile(path string) error {
 }
 
 func codexUsesChatGPT(stdout, stderr []byte) bool {
-	authText := strings.ToLower(string(stdout) + "\n" + string(stderr))
-	return strings.Contains(authText, "chatgpt")
+	// A negation or an API login can also mention ChatGPT. Require a
+	// positive status with no contradictory or ambiguous output.
+	confirmed := false
+	for _, line := range strings.Split(string(stdout)+"\n"+string(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.EqualFold(line, "Logged in using ChatGPT") {
+			return false
+		}
+		confirmed = true
+	}
+	return confirmed
 }
 
 func schemaForClaude(schema []byte) ([]byte, error) {

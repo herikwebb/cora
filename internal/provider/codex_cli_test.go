@@ -76,9 +76,17 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 	if err != nil || got.ModelSupport != "unlisted" || got.Tool != newer {
 		t.Fatalf("unlisted model = %+v, %v", got, err)
 	}
-	got, err = selectCodex(context.Background(), []string{unlisted, limited, unknown}, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
-	if err == nil || got.Tool != limited || got.ModelSupport != "unsupported" {
-		t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
+	for _, paths := range [][]string{{limited, unknown}, {unknown, limited, unlisted}} {
+		got, err = selectCodex(t.Context(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
+		if err != nil || got.Tool != unknown || got.ModelSupport != "unknown" {
+			t.Fatalf("older catalog blocked a newer CLI: %+v, %v", got, err)
+		}
+	}
+	for _, paths := range [][]string{{unlisted, limited}, {limited, fakeCodexCatalog(t, "0.181.0", "invalid")}, {fakeCodexCatalog(t, "0.177.4", "invalid"), limited}} {
+		got, err = selectCodex(t.Context(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
+		if err == nil || got.Tool != limited || got.ModelSupport != "unsupported" {
+			t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
+		}
 	}
 	if _, err := codexCandidates("missing-wrapper", paths); err == nil {
 		t.Fatal("missing custom command fell back to bundled Codex")

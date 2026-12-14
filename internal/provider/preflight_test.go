@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herikwebb/cora/internal/config"
 )
@@ -23,6 +24,7 @@ func TestPreflightPinnedRelativeWrapperStillChecksAuthWithoutVersion(t *testing.
 case "$*" in
   --version) exit 1 ;;
   'login status') echo '`+auth+`' ;;
+  exec) echo unexpected > "$0.executed"; exit 4 ;;
   *) exit 3 ;;
 esac
 `), 0o700); err != nil {
@@ -35,9 +37,22 @@ esac
 	if err != nil || !filepath.IsAbs(status.Tool) || status.ModelSupport != "unknown" || status.Auth != "chatgpt" {
 		t.Fatalf("wrapper status = %+v, %v", status, err)
 	}
-	writeWrapper("Using API key")
-	if _, err := Preflight(context.Background(), "codex", cfg, false); err == nil {
-		t.Fatal("versionless wrapper bypassed authentication policy")
+	for _, login := range []string{"Using API key", "Using API key (not ChatGPT)", "Not logged in using ChatGPT", "ChatGPT", "Logged in using ChatGPT\nUsing API key"} {
+		writeWrapper(login)
+		if _, err := Preflight(t.Context(), "codex", cfg, false); err == nil {
+			t.Fatalf("preflight accepted ambiguous login %q", login)
+		}
+		result := (Codex{Config: cfg}).Review(t.Context(), Request{WorkDir: t.TempDir(), RunDir: t.TempDir(), Timeout: time.Second})
+		fix := RunCodexFix(t.Context(), config.AutoFix{Command: cfg.Command}, FixRequest{RepoRoot: t.TempDir(), RecordDir: t.TempDir(), Timeout: time.Second})
+		if !strings.Contains(result.Error, "refusing possible API billing") || fix.Error != result.Error {
+			t.Fatalf("login %q: review=%+v fix=%+v", login, result, fix)
+		}
+		if _, err := os.Stat("wrapper.executed"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("executed despite ambiguous status %q", login)
+		}
+	}
+	if codexUsesChatGPT([]byte("Logged in using ChatGPT"), []byte("Using API key")) {
+		t.Fatal("accepted conflicting channels")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -53,7 +53,9 @@ Gemini is an optional third reviewer.
 | Claude | `opus` | `high` | 1 |
 | Gemini (optional) | `gemini-2.5-pro` | Not supported | 1 |
 
-Codex requires a ChatGPT login by default. Claude requires first-party
+By default Codex must report `Logged in using ChatGPT` on stdout or stderr.
+Ambiguous or conflicting login messages fail the billing check.
+Claude requires first-party
 Claude.ai subscription authentication by default.
 
 For the default `codex` command, reviews and auto-fix compare the first executable
@@ -69,8 +71,9 @@ Review progress and `cora show` include the selected executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with
 `codex debug models --bundled`. A listed model with an incompatible effort
-stops that reviewer before a model request. Unlisted models and unavailable
-catalogs remain unverified because account access and custom API models can
+stops that reviewer before a model request unless a newer CLI has an
+unreadable catalog. In that case CORA uses the newer CLI with compatibility
+marked unknown. Unlisted models and unavailable catalogs remain unverified because account access and custom API models can
 differ from the bundled catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.

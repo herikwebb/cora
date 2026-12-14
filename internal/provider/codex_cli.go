@@ -119,7 +119,7 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 }
 
 func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string, pinned bool) (CLIStatus, error) {
-	var selected CLIStatus
+	var selected, newestUnknown CLIStatus
 	var newest string
 	var versionErr error
 	// An older CLI missing the model entirely must never mask an explicit
@@ -147,6 +147,9 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		if version != "" {
 			candidate.ModelSupport = codexModelSupport(ctx, path, dir, env, model, effort)
 		}
+		if candidate.ModelSupport == "unknown" && semver.Compare(version, codexVersion(newestUnknown.ToolVersion)) > 0 {
+			newestUnknown = candidate
+		}
 		if rank[candidate.ModelSupport] > rank[selected.ModelSupport] ||
 			(rank[candidate.ModelSupport] == rank[selected.ModelSupport] && newest != "" && semver.Compare(version, newest) > 0) {
 			selected, newest = candidate, version
@@ -156,6 +159,11 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		return CLIStatus{Tool: paths[0], ModelSupport: "unknown"}, versionErr
 	}
 	if selected.ModelSupport == "unsupported" {
+		// A newer release may use an unfamiliar catalog format. In that
+		// case the older CLI's effort list cannot rule out support.
+		if semver.Compare(codexVersion(newestUnknown.ToolVersion), newest) > 0 {
+			return newestUnknown, ctx.Err()
+		}
 		return selected, fmt.Errorf("%s (%s) does not list effort %q for model %q; update Codex or select a supported effort", selected.Tool, selected.ToolVersion, effort, model)
 	}
 	return selected, ctx.Err()
