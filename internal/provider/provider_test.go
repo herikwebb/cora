@@ -815,10 +815,13 @@ func TestFreshReportsRequireSchemaFields(t *testing.T) {
 			if got, err := read(strings.Replace(valid, `"reassessments":null,`, "", 1)); err == nil || !strings.Contains(err.Error(), "reassessments") || got.Verdict != "" {
 				t.Fatalf("missing reassessments: %+v, %v", got, err)
 			}
-			for _, replacement := range []string{"", `"change_relation":null,`, `"change_relation":"",`} {
-				report := strings.Replace(valid, `"change_relation":"uncertain",`, replacement, 1)
-				if got, err := read(report); err == nil || !strings.Contains(err.Error(), "change_relation") || got.Verdict != "" {
-					t.Fatalf("invalid change_relation %q: %+v, %v", replacement, got, err)
+			for _, key := range []string{"change_relation", "kind"} {
+				field := fmt.Sprintf("%q:", key)
+				for _, replacement := range []string{"", field + `null,`, field + `"",`} {
+					report := strings.Replace(valid, field+`"uncertain",`, replacement, 1)
+					if got, err := read(report); err == nil || !strings.Contains(err.Error(), key) || got.Verdict != "" {
+						t.Fatalf("invalid %s %q: %+v, %v", key, replacement, got, err)
+					}
 				}
 			}
 		})
@@ -1025,6 +1028,7 @@ func TestReadClaudeErrorEnvelopeRetainsStructuredReport(t *testing.T) {
       "id": "leak",
       "severity": "minor",
       "change_relation": "uncertain",
+      "kind": "uncertain",
       "confidence": 0.9,
       "file": "app.go",
       "line": 12,

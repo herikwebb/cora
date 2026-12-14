@@ -1660,6 +1660,9 @@ func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
 		if finding.ChangeRelation == "" {
 			return model.ReviewReport{}, fmt.Errorf("finding %d requires change_relation", i)
 		}
+		if finding.Kind == "" {
+			return model.ReviewReport{}, fmt.Errorf("finding %d requires kind", i)
+		}
 	}
 	return report, nil
 }
