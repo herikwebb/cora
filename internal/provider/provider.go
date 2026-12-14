@@ -127,35 +127,14 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 	}
 	env := processx.ReviewerWorkspaceEnvironment(request.AllowAPIBilling, request.RuntimeDir)
 
-	path, err := lookPathWithFallback(c.Config.Command, codexFallbackPaths())
+	status, err := checkCodex(parent, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
+	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
-		result.Error = fmt.Sprintf("find Codex CLI: %v", err)
+		result.Error = err.Error()
 		result.Duration = model.NewDuration(time.Since(started))
 		return result
 	}
-	result.Tool = path
-	versionCtx, cancelVersion := context.WithTimeout(parent, 10*time.Second)
-	version, _, _ := processx.Capture(versionCtx, path, request.WorkDir, env, "--version")
-	cancelVersion()
-	result.ToolVersion = strings.TrimSpace(string(version))
-
-	authCtx, cancelAuth := context.WithTimeout(parent, 15*time.Second)
-	authOut, authErrOut, authResult := processx.Capture(authCtx, path, request.WorkDir, env, "login", "status")
-	cancelAuth()
-	if authResult.Err != nil {
-		result.Error = "Codex authentication check failed: " + firstNonEmpty(string(authErrOut), authResult.Err.Error())
-		result.Duration = model.NewDuration(time.Since(started))
-		return result
-	}
-	if codexUsesChatGPT(authOut, authErrOut) {
-		result.Auth = "chatgpt"
-	} else if request.AllowAPIBilling {
-		result.Auth = "api-or-other"
-	} else {
-		result.Error = "Codex is not authenticated with ChatGPT; refusing possible API billing"
-		result.Duration = model.NewDuration(time.Since(started))
-		return result
-	}
+	path := status.Tool
 
 	rawPath := filepath.Join(request.RunDir, "codex.raw.json")
 	if err := preparePrivateFile(rawPath); err != nil {
@@ -308,34 +287,14 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 		Model: cfg.Model, ModelSource: "configured", Effort: cfg.Effort,
 	}
 	env := processx.ReviewerEnvironment(request.AllowAPIBilling)
-	path, err := lookPathWithFallback(cfg.Command, codexFallbackPaths())
+	status, err := checkCodex(parent, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
+	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
-		result.Error = fmt.Sprintf("find Codex CLI: %v", err)
+		result.Error = err.Error()
 		result.ExecutionDuration = model.NewDuration(time.Since(started))
 		return result
 	}
-	result.Tool = path
-	versionCtx, cancelVersion := context.WithTimeout(parent, 10*time.Second)
-	version, _, _ := processx.Capture(versionCtx, path, request.RepoRoot, env, "--version")
-	cancelVersion()
-	result.ToolVersion = strings.TrimSpace(string(version))
-	authCtx, cancelAuth := context.WithTimeout(parent, 15*time.Second)
-	authOut, authErrOut, authResult := processx.Capture(authCtx, path, request.RepoRoot, env, "login", "status")
-	cancelAuth()
-	if authResult.Err != nil {
-		result.Error = "Codex authentication check failed: " + firstNonEmpty(string(authErrOut), authResult.Err.Error())
-		result.ExecutionDuration = model.NewDuration(time.Since(started))
-		return result
-	}
-	if codexUsesChatGPT(authOut, authErrOut) {
-		result.Auth = "chatgpt"
-	} else if request.AllowAPIBilling {
-		result.Auth = "api-or-other"
-	} else {
-		result.Error = "Codex is not authenticated with ChatGPT; refusing possible API billing"
-		result.ExecutionDuration = model.NewDuration(time.Since(started))
-		return result
-	}
+	path := status.Tool
 
 	lastMessagePath := filepath.Join(request.RecordDir, "agent.last.txt")
 	if err := preparePrivateFile(lastMessagePath); err != nil {
@@ -1152,14 +1111,6 @@ func normalizedAttempt(attempt int) int {
 	return attempt
 }
 
-func codexFallbackPaths() []string {
-	paths := []string{"/Applications/ChatGPT.app/Contents/Resources/codex"}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"))
-	}
-	return paths
-}
-
 func preparePrivateFile(path string) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -1175,22 +1126,6 @@ func preparePrivateFile(path string) error {
 func codexUsesChatGPT(stdout, stderr []byte) bool {
 	authText := strings.ToLower(string(stdout) + "\n" + string(stderr))
 	return strings.Contains(authText, "chatgpt")
-}
-
-func lookPathWithFallback(command string, fallbacks []string) (string, error) {
-	path, err := exec.LookPath(command)
-	if err == nil {
-		return path, nil
-	}
-	if filepath.Base(command) != command {
-		return "", err
-	}
-	for _, fallback := range fallbacks {
-		if path, fallbackErr := exec.LookPath(fallback); fallbackErr == nil {
-			return path, nil
-		}
-	}
-	return "", err
 }
 
 func schemaForClaude(schema []byte) ([]byte, error) {

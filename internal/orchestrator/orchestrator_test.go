@@ -716,12 +716,15 @@ func TestReviewerFinishedProgressIncludesProviderFailure(t *testing.T) {
 
 func TestReviewerFinishedProgressExposesVerdictBeforeAggregateCompletion(t *testing.T) {
 	progress := reviewerFinishedProgress(model.ReviewerResult{
-		Reviewer: "codex", Status: "completed",
+		Reviewer: "codex", Status: "completed", Tool: "/opt/Codex CLI", ToolVersion: "codex-cli 0.177.4",
 		Report: &model.ReviewReport{Verdict: "approve", ContextComplete: true, Findings: []model.Finding{
 			{Severity: "minor"}, {Severity: "minor"}, {Severity: "minor"}, {Severity: "note"}, {Severity: "note"},
 		}},
 		ExecutionDuration: model.NewDuration(2 * time.Second),
 	}, []string{"blocker", "major"})
+	if !strings.Contains(progress, `cli="/opt/Codex CLI" version="codex-cli 0.177.4"`) {
+		t.Fatalf("selected CLI missing from live progress: %q", progress)
+	}
 	if !strings.Contains(progress, "reviewer codex completed verdict=approve") {
 		t.Fatalf("completed reviewer verdict missing from live progress: %q", progress)
 	}

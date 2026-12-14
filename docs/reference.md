@@ -53,9 +53,21 @@ Gemini is an optional third reviewer.
 | Claude | `opus` | `high` | 1 |
 | Gemini (optional) | `gemini-2.5-pro` | Not supported | 1 |
 
-Codex requires a ChatGPT login by default. On macOS, CORA can find the Codex CLI
-bundled with ChatGPT when `codex` is not on `PATH`. Claude requires first-party
+Codex requires a ChatGPT login by default. Claude requires first-party
 Claude.ai subscription authentication by default.
+
+For the default `codex` command, reviews and auto-fix compare the first executable
+on `PATH` with the CLIs bundled in ChatGPT.app and Codex.app in `/Applications`
+and `~/Applications`. CORA prefers a CLI that lists the configured model and
+effort, then the newest version. Ties favor `PATH`. Use a full path or a custom
+command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
+Review progress and `cora show` include the selected executable and version.
+
+CORA reads each recognized Codex CLI's local catalog with
+`codex debug models --bundled`. A listed model with an incompatible effort
+stops that reviewer before a model request. Unlisted models and unavailable
+catalogs remain unverified because account access and custom API models can
+differ from the bundled catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 Codex also accepts `none`, `minimal`, and `ultra`. Ultra runs keep their session

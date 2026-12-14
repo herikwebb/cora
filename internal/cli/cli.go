@@ -1614,6 +1614,9 @@ func newShowCommand(opts *options) *cobra.Command {
 				} else {
 					fmt.Printf("\n%s: incomplete (model=%s effort=%s): %s\n", strings.ToUpper(reviewer.Reviewer), modelName, effort, reviewer.Error)
 				}
+				if reviewer.Tool != "" {
+					fmt.Printf("CLI: %q version=%q\n", reviewer.Tool, reviewer.ToolVersion)
+				}
 				if reviewer.EscalationCause != "" {
 					fmt.Printf("Escalation: %s\n", reviewer.EscalationCause)
 				}
