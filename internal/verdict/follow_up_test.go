@@ -142,5 +142,9 @@ func TestConflictingFindingKindsRemainUncertain(t *testing.T) {
 		if len(result) != 1 || result[0].Kind != model.KindUncertain {
 			t.Fatalf("disputed classification = %+v", result)
 		}
+		prior := &model.FollowUpContext{Findings: result, AcceptedDesigns: []model.DesignDecision{{FindingID: result[0].ID, Reason: "Preserve the contract"}}}
+		if report := CompareFollowUp(prior, nil, nil); len(report.Unverified) != 1 {
+			t.Fatalf("disputed defect lost after accepting a design rationale: %+v", report)
+		}
 	}
 }

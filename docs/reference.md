@@ -146,8 +146,9 @@ appear as `uncertain`. The consolidated report shows the kind alongside
 severity and confidence. Approval rules still use severity and reviewer votes.
 
 Use [a follow-up](workflows.md#follow-up-after-making-changes) to record an
-accepted design choice. Recording a rationale leaves a demonstrated defect
-visible until reviewers verify a fix.
+accepted design choice. A rationale settles only an undisputed preference.
+Defects and uncertain classifications still require evidence of a fix, even
+if a later reviewer labels the same concern a preference.
 
 ### Relationship to the change
 

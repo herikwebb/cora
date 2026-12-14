@@ -21,6 +21,12 @@ func (d DesignDecision) AppliesTo(id string) bool {
 	return d.FindingID == id || slices.Contains(d.LinkedIDs, id)
 }
 
+// A design rationale can settle only an undisputed preference. A prior
+// defect or inconclusive assessment still needs an explicit recheck.
+func (f ConsolidatedFinding) NeedsFollowUpEvidence() bool {
+	return f.RequiresVerification || f.Kind != KindPreference
+}
+
 // FollowUpContext freezes the historical input separately from exact-diff
 // retry lineage. No approvals or checks are inherited from this run.
 type FollowUpContext struct {

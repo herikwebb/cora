@@ -114,6 +114,7 @@ func ValidReachabilityStatus(status string) bool {
 
 type ConsolidatedFinding struct {
 	Kind                 string        `json:"kind,omitempty"`
+	RequiresVerification bool          `json:"requires_verification,omitempty"`
 	ChangeRelation       string        `json:"change_relation,omitempty"`
 	ID                   string        `json:"id"`
 	Severity             string        `json:"severity"`

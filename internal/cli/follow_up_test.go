@@ -14,6 +14,7 @@ import (
 
 	"github.com/herikwebb/cora/internal/model"
 	"github.com/herikwebb/cora/internal/record"
+	"github.com/herikwebb/cora/internal/verdict"
 )
 
 func TestFollowUpReviewsChangedCommitAndRetainsHistoryOnRetry(t *testing.T) {
@@ -95,7 +96,7 @@ cat > "$2" <<'REPORT'
 		SchemaVersion: "1", Verdict: "approve", ContextComplete: true,
 		Findings: []model.Finding{
 			{ID: "F1", File: "app.txt", Line: 1, Severity: "minor", Claim: "Unexpected empty output", Evidence: "No default"},
-			{ID: "F2", File: "app.txt", Line: 12, Severity: "note", Claim: "Retain the old spelling", Evidence: "The external format changed"},
+			{ID: "F2", File: "app.txt", Line: 12, Severity: "note", Kind: model.KindPreference, Claim: "Retain the old spelling", Evidence: "The external format changed"},
 		},
 	}
 	first, original := invoke(t, report, "review")
@@ -160,6 +161,39 @@ cat > "$2" <<'REPORT'
 	writeCLIFile(t, filepath.Join(original.RecordPath, "target.diff"), "corrupt")
 	if _, err := loadFollowUp(store, first.RunID, first.RepositoryIdentity, nil); err == nil || !strings.Contains(err.Error(), "target.diff") {
 		t.Fatalf("tampered patch error = %v", err)
+	}
+}
+
+func TestAcceptedDesignCannotRetireAnUnverifiedDefectAcrossReviews(t *testing.T) {
+	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{{ID: "old", Kind: model.KindDefect, Claim: "Empty response"}}}
+	history, err := followUpContext(first, []string{"old=Retain the API contract"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{model.KindUncertain, model.KindPreference} {
+		second := model.Decision{RunID: "second", Findings: []model.ConsolidatedFinding{{ID: "moved", SourceIDs: []string{"old"}, Kind: kind}}}
+		second.FollowUp = verdict.CompareFollowUp(history, second.Findings, nil)
+		next, err := followUpContext(second, nil)
+		if err != nil || len(next.Findings) != 1 || !next.Findings[0].RequiresVerification || second.Findings[0].RequiresVerification {
+			t.Fatalf("lost prior verification requirement or mutated decision: %+v, %v", next, err)
+		}
+		third := model.Decision{RunID: "third", FollowUp: verdict.CompareFollowUp(next, nil, nil)}
+		if len(third.FollowUp.Unverified) != 1 || len(third.FollowUp.AcceptedDesigns) != 1 {
+			t.Fatalf("unverified defect dropped after %s classification: %+v", kind, third.FollowUp)
+		}
+		remaining, err := followUpContext(third, nil)
+		if err != nil || len(remaining.Findings) != 1 || remaining.Findings[0].ID != "moved" {
+			t.Fatalf("lost unresolved finding: %+v, %v", remaining, err)
+		}
+		resolved := verdict.CompareFollowUp(remaining, nil, []model.ReviewerResult{{
+			Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+				Verdict: "approve", ContextComplete: true,
+				Reassessments: []model.Reassessment{{FindingID: "moved", Status: "resolved", Evidence: "The response now contains the default value"}},
+			},
+		}})
+		if len(resolved.Resolved) != 1 || len(resolved.Unverified) != 0 {
+			t.Fatalf("explicit recheck did not close finding: %+v", resolved)
+		}
 	}
 }
 

@@ -64,7 +64,7 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 					}
 				}
 			}
-		case old.Kind != model.KindDefect && slices.ContainsFunc(prior.AcceptedDesigns, func(d model.DesignDecision) bool { return d.AppliesTo(old.ID) }):
+		case !old.NeedsFollowUpEvidence() && slices.ContainsFunc(prior.AcceptedDesigns, func(d model.DesignDecision) bool { return d.AppliesTo(old.ID) }):
 			// A human choice has its own category and never proves a fix.
 		case allResolved && len(entry.Assessments) > 0:
 			report.Resolved = append(report.Resolved, entry)

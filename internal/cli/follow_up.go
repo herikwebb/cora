@@ -42,6 +42,22 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 	}
 	if prior := decision.FollowUp; prior != nil {
 		history.AcceptedDesigns = slices.Clone(prior.AcceptedDesigns)
+		// Preserve unresolved verification requirements across reclassification
+		// and moves without changing the current reviewers' findings.
+		pending := make(map[string]bool)
+		for _, entry := range prior.Unresolved {
+			if entry.Previous.NeedsFollowUpEvidence() {
+				pending[entry.CurrentID] = true
+				for _, id := range entry.AdditionalCurrentIDs {
+					pending[id] = true
+				}
+			}
+		}
+		for i := range history.Findings {
+			if pending[history.Findings[i].ID] {
+				history.Findings[i].RequiresVerification = true
+			}
+		}
 		// A silent or interrupted pass cannot make an old concern disappear.
 		for _, entry := range prior.Unverified {
 			history.Findings = append(history.Findings, entry.Previous)
