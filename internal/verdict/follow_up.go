@@ -100,13 +100,15 @@ func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]
 				matched[f.ID] = true
 			}
 		}
-		// A moved finding can occupy a resolved finding's old line and
-		// inherit its location-derived ID. Trust explicit reviewer links first.
+	}
+	// Reserve both ends of every explicit link. A new issue can inherit
+	// the old location-derived ID even when the old issue moved elsewhere.
+	for _, f := range current {
 		if matched[f.ID] {
 			continue
 		}
 		for _, old := range previous {
-			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) {
+			if len(links[old.ID]) == 0 && (f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID)) {
 				links[old.ID] = append(links[old.ID], f.ID)
 				matched[f.ID] = true
 			}
