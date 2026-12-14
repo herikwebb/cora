@@ -108,7 +108,9 @@ target's effective configuration. Plain `plan` never launches a provider CLI.
 Keep reviewer executables and auto-fix commands outside the reviewed checkout.
 CORA checks each link in the executable path before running it. Provider
 processes also exclude relative directories and paths into the checkout
-from `PATH`, so wrappers can find an installed interpreter safely.
+from `PATH`. CORA verifies script interpreters too, including those selected by
+`/usr/bin/env`. Use a direct interpreter path or a simple `env` command when
+a wrapper uses options that cannot be verified locally.
 Relative command paths start at the directory where you launched CORA.
 Use a trusted external wrapper or an installed provider CLI.
 
