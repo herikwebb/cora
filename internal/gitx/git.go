@@ -28,6 +28,7 @@ type Repo struct {
 type Workspace struct {
 	Root       string
 	repository Repo
+	gitEnv     []string
 	parent     string
 	temporary  bool
 	linked     bool
@@ -151,7 +152,7 @@ func (r Repo) PrepareDisposableWorkspaceSnapshot(ctx context.Context, target mod
 	if !workingTreeTarget(target) {
 		return workspace, nil
 	}
-	err = applyWorkingTreePatch(ctx, workspace.Root, patch)
+	err = workspace.applyWorkingTreePatch(ctx, patch)
 	if err != nil {
 		_ = workspace.Close(context.Background())
 		return Workspace{}, fmt.Errorf("materialize working-tree snapshot: %w", err)
@@ -182,13 +183,18 @@ func (r Repo) createDisposableClone(ctx context.Context, headSHA string) (Worksp
 		_ = os.RemoveAll(parent)
 		return Workspace{}, cause
 	}
-	if _, err := gitBytes(ctx, parent, "clone", "--quiet", "--no-checkout", "--no-hardlinks", "--", r.Root, workspace.Root); err != nil {
+	// Use the same checkout rules as the comparison of untracked replacements.
+	workspace.gitEnv, err = isolatedGitEnvironment(parent)
+	if err != nil {
+		return cleanup(err)
+	}
+	if _, err := gitBytesEnv(ctx, parent, workspace.gitEnv, "clone", "--quiet", "--no-checkout", "--no-hardlinks", "--template=", "--", r.Root, workspace.Root); err != nil {
 		return cleanup(fmt.Errorf("clone disposable workspace: %w", err))
 	}
-	if _, err := gitBytes(ctx, workspace.Root, "remote", "remove", "origin"); err != nil {
+	if _, err := gitBytesEnv(ctx, workspace.Root, workspace.gitEnv, "remote", "remove", "origin"); err != nil {
 		return cleanup(fmt.Errorf("remove disposable workspace remote: %w", err))
 	}
-	if _, err := gitBytes(ctx, workspace.Root, "checkout", "--quiet", "--detach", "--force", headSHA); err != nil {
+	if _, err := gitBytesEnv(ctx, workspace.Root, workspace.gitEnv, "checkout", "--quiet", "--detach", "--force", headSHA); err != nil {
 		return cleanup(fmt.Errorf("checkout disposable workspace: %w", err))
 	}
 	return workspace, nil
@@ -532,12 +538,11 @@ func (r Repo) workingTreeDiff(ctx context.Context, baseSHA string) (diff []byte,
 }
 
 func (r Repo) renderWorkingTreeDiff(ctx context.Context, baseSHA string, environment []string) ([]byte, error) {
-	names, exclusions, err := r.workingTreePaths(ctx, baseSHA, environment)
+	names, err := r.workingTreePaths(ctx, baseSHA, environment)
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"diff", "--binary", "--no-ext-diff", "--no-textconv", baseSHA, "--"}
-	diff, err := gitBytesEnv(ctx, r.Root, environment, append(args, exclusions...)...)
+	diff, err := gitBytesEnv(ctx, r.Root, environment, "diff", "--binary", "--no-ext-diff", "--no-textconv", baseSHA, "--")
 	if err != nil {
 		return nil, fmt.Errorf("render working tree diff: %w", err)
 	}
@@ -563,13 +568,11 @@ func (r Repo) ChangedPaths(ctx context.Context, target model.Target) (paths []st
 			return nil, environmentErr
 		}
 		defer func() { returnErr = errors.Join(returnErr, cleanup()) }()
-		var exclusions []string
-		untracked, exclusions, err = r.workingTreePaths(ctx, target.BaseSHA, environment)
+		untracked, err = r.workingTreePaths(ctx, target.BaseSHA, environment)
 		if err != nil {
 			return nil, err
 		}
-		args := []string{"diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", target.BaseSHA, "--"}
-		raw, err = gitBytesEnv(ctx, r.Root, environment, append(args, exclusions...)...)
+		raw, err = gitBytesEnv(ctx, r.Root, environment, "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", target.BaseSHA, "--")
 	} else {
 		raw, err = gitBytes(ctx, r.Root, "--no-optional-locks", "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", target.BaseSHA, target.HeadSHA)
 	}
@@ -661,6 +664,11 @@ func (r Repo) uncommittedHashes(ctx context.Context, head string) (hash, fingerp
 		return "", "", err
 	}
 	defer func() { returnErr = errors.Join(returnErr, cleanup()) }()
+	// Capture staging metadata before rendering removes cancellations in this private copy.
+	status, err := gitBytesEnv(ctx, r.Root, environment, "status", "--porcelain=v2", "-z", "--untracked-files=all")
+	if err != nil {
+		return "", "", fmt.Errorf("calculate working tree status: %w", err)
+	}
 	patch, err := r.renderWorkingTreeDiff(ctx, head, environment)
 	if err != nil {
 		return "", "", err
@@ -669,10 +677,6 @@ func (r Repo) uncommittedHashes(ctx context.Context, head string) (hash, fingerp
 	// target and must invalidate a previously captured target without error.
 	if len(patch) == 0 {
 		return "", "", nil
-	}
-	status, err := gitBytesEnv(ctx, r.Root, environment, "status", "--porcelain=v2", "-z", "--untracked-files=all")
-	if err != nil {
-		return "", "", fmt.Errorf("calculate working tree status: %w", err)
 	}
 	sum := sha256.Sum256(patch)
 	hasher := sha256.New()
@@ -771,7 +775,7 @@ func (r Repo) readOnlyIndexEnvironment(ctx context.Context) ([]string, func() er
 			case "GIT_INDEX_FILE", "GIT_OPTIONAL_LOCKS":
 				continue
 			case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS":
-				// Unchanged replacements require exact, case-sensitive exclusions.
+				// Read literal, case-sensitive paths from the private index.
 				continue
 			}
 		}
@@ -805,8 +809,8 @@ func gitBytesEnv(ctx context.Context, dir string, environment []string, args ...
 	return output, nil
 }
 
-func gitInput(ctx context.Context, dir string, input []byte, args ...string) error {
-	_, stderr, result := gitCapture(ctx, dir, input, args...)
+func gitInput(ctx context.Context, dir string, env []string, input []byte, args ...string) error {
+	_, stderr, result := gitCaptureEnv(ctx, dir, env, input, args...)
 	if result.Err != nil {
 		return errors.New(firstGitError(string(stderr), result.Err))
 	}

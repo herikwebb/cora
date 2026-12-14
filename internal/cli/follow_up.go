@@ -53,10 +53,11 @@ func followUpContext(decision model.Decision, choices []string) (*model.FollowUp
 				}
 			}
 		}
-		for i := range history.Findings {
-			if pending[history.Findings[i].ID] {
+		for i, finding := range history.Findings {
+			if pending[finding.ID] {
 				history.Findings[i].RequiresVerification = true
 			}
+			history.Findings[i].ID = prior.ComparisonID(finding.ID)
 		}
 		// A silent or interrupted pass cannot make an old concern disappear.
 		for _, entry := range prior.Unverified {
@@ -89,6 +90,9 @@ func printFollowUp(w io.Writer, report *model.FollowUpReport) {
 		return
 	}
 	fmt.Fprintf(w, "Follow-up to %s (advisory comparison)\n", report.RunID)
+	for _, id := range slices.Sorted(maps.Keys(report.ComparisonIDs)) {
+		fmt.Fprintf(w, "  For current finding %s, use %s in the next follow-up.\n", id, report.ComparisonID(id))
+	}
 	for _, group := range []struct {
 		name  string
 		items []model.FindingComparison

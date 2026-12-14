@@ -97,23 +97,20 @@ func readUntracked(source *os.Root, name string) (string, []byte, error) {
 // Text hunk lines always have a prefix, and Git binary data contains no spaces.
 const rawPatchBoundary = "\n# Literal untracked files (no checkout conversion)\n"
 
-func applyWorkingTreePatch(ctx context.Context, root string, patch []byte) (returnErr error) {
+func (w Workspace) applyWorkingTreePatch(ctx context.Context, patch []byte) (returnErr error) {
 	tracked, raw, hasRaw := bytes.Cut(patch, []byte(rawPatchBoundary))
-	apply := func(data []byte) error {
-		return gitInput(ctx, root, data, "apply", "--binary", "--whitespace=nowarn", "-")
-	}
-	if !hasRaw {
-		return apply(tracked)
-	}
-	if len(tracked) > 0 {
-		if err := apply(tracked); err != nil {
+	if !hasRaw || len(tracked) > 0 {
+		if err := gitInput(ctx, w.Root, w.gitEnv, tracked, "apply", "--binary", "--whitespace=nowarn", "-"); err != nil {
 			return err
 		}
+	}
+	if !hasRaw {
+		return nil
 	}
 	// The untracked blobs already contain working-tree bytes. Override attributes
 	// only during their application in the disposable clone. Leave the ordinary
 	// tracked patch and all later reviewer commands under Git's usual rules.
-	clone, err := os.OpenRoot(root)
+	clone, err := os.OpenRoot(w.Root)
 	if err != nil {
 		return err
 	}
@@ -131,7 +128,8 @@ func applyWorkingTreePatch(ctx context.Context, root string, patch []byte) (retu
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return apply(raw)
+	// A captured symlink must become a link or fail materialization.
+	return gitInput(ctx, w.Root, w.gitEnv, raw, "-c", "core.symlinks=true", "apply", "--binary", "--whitespace=nowarn", "-")
 }
 
 // Do not inherit GIT_DIR, GIT_INDEX_FILE, object storage or user filters.
@@ -143,21 +141,22 @@ func isolatedGitEnvironment(dir string) ([]string, error) {
 	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1"), nil
 }
 
-// An index-only deletion and matching untracked addition can cancel. Keep the
-// real index intact for the staging fingerprint and exclude both halves of each
-// cancellation from the patch and the changed paths.
-func (r Repo) workingTreePaths(ctx context.Context, base string, env []string) (names, exclusions []string, err error) {
+// Cancel identical replacements in the private index used to render the
+// patch and changed paths. Stream all names to Git to avoid argv limits.
+func (r Repo) workingTreePaths(ctx context.Context, base string, env []string) ([]string, error) {
 	raw, err := gitBytesEnv(ctx, r.Root, env, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return nil, nil, fmt.Errorf("list untracked files: %w", err)
+		return nil, fmt.Errorf("list untracked files: %w", err)
 	}
-	names = splitNUL(raw)
+	names := splitNUL(raw)
 	if len(names) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
-	deleted, err := gitBytesEnv(ctx, r.Root, env, "diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-renames", "--diff-filter=D", base, "--")
+	// A gitlink can never match a regular file or symlink. Keep its deletion
+	// and the raw addition in the actual patch.
+	deleted, err := gitBytesEnv(ctx, r.Root, env, "diff", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-renames", "--ignore-submodules=all", "--diff-filter=D", base, "--")
 	if err != nil {
-		return nil, nil, fmt.Errorf("list staged deletions: %w", err)
+		return nil, fmt.Errorf("list staged deletions: %w", err)
 	}
 	removed := make(map[string]bool)
 	for _, name := range splitNUL(deleted) {
@@ -170,21 +169,40 @@ func (r Repo) workingTreePaths(ctx context.Context, base string, env []string) (
 		}
 	}
 	if len(replacements) == 0 {
-		return names, nil, nil
+		return names, nil
 	}
 	unchanged, err := r.unchangedReplacements(ctx, base, replacements)
 	if err != nil {
-		return nil, nil, fmt.Errorf("compare untracked replacements: %w", err)
+		return nil, fmt.Errorf("compare untracked replacements: %w", err)
 	}
+	var restore bytes.Buffer
 	kept := names[:0]
 	for _, name := range names {
 		if unchanged[name] {
-			exclusions = append(exclusions, ":(exclude,literal)"+name)
+			restore.WriteString(name)
+			restore.WriteByte(0)
 		} else {
 			kept = append(kept, name)
 		}
 	}
-	return kept, exclusions, nil
+	if restore.Len() == 0 {
+		return kept, nil
+	}
+	// Restore only the copied index, then prevent a fresh comparison against
+	// the worktree from invoking clean filters on these untracked paths.
+	update := func(args ...string) error {
+		// A split index can create sharedindex.* in the original Git directory
+		// even with a private GIT_INDEX_FILE. Keep these writes self-contained.
+		options := []string{"-c", "core.splitIndex=false", "-c", "core.hooksPath=" + os.DevNull, "--literal-pathspecs"}
+		return gitInput(ctx, r.Root, env, restore.Bytes(), append(options, args...)...)
+	}
+	if err := update("restore", "--staged", "--source="+base, "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+		return nil, fmt.Errorf("restore unchanged entries in private index: %w", err)
+	}
+	if err := update("update-index", "--skip-worktree", "-z", "--stdin"); err != nil {
+		return nil, fmt.Errorf("mark unchanged entries in private index: %w", err)
+	}
+	return kept, nil
 }
 
 // A UTF-16LE working-tree file may be stored as UTF-8. Compare checkout

@@ -298,7 +298,8 @@ For each previous finding, include one reassessment with its exact CORA ID and
 current code or test evidence. Use resolved only when you can show why the
 failure no longer occurs. Use unresolved for a remaining defect and include it
 in findings using the same ID, even if its location changed. Use uncertain for
-missing or inconclusive evidence. Targeted passes may omit reassessments.
+missing or inconclusive evidence. Targeted passes that skip this recheck
+must return "reassessments": null.
 Follow-up context: ` + string(encoded) + "\n"
 	}
 	if webEvidencePrompt != "" {

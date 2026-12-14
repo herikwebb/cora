@@ -42,6 +42,12 @@ func TestUntrackedPatchUsesRawContentsWithoutRunningFilters(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "observed.txt")); !os.IsNotExist(err) {
 		t.Fatalf("capture or verification ran the clean filter: %v", err)
 	}
+	template := t.TempDir()
+	if err := os.Mkdir(filepath.Join(template, "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeGitFile(t, filepath.Join(template, "info", "attributes"), "*.txt text\n")
+	t.Setenv("GIT_TEMPLATE_DIR", template)
 	workspace, err := repo.PrepareDisposableWorkspaceSnapshot(ctx, target, diff)
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +71,9 @@ func TestUntrackedPatchPreservesExecutableAndSymlink(t *testing.T) {
 	}
 	ctx := context.Background()
 	root := newGitRepository(t)
+	global := filepath.Join(t.TempDir(), "config")
+	writeGitFile(t, global, "[core]\nsymlinks = false\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	script := filepath.Join(root, "run")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
