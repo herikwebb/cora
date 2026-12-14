@@ -26,23 +26,33 @@ type CLIStatus struct {
 // Preflight uses the same executable, login and compatibility checks as a
 // review. Keep provider processes away from the source checkout and pass no
 // prompt, changed paths, local validation commands or review artifacts.
-func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, allowAPIBilling bool) (status CLIStatus, err error) {
-	dir, err := os.MkdirTemp("", "cora-preflight-")
+func Preflight(ctx context.Context, checkouts []string, name string, cfg config.Reviewer, allowAPIBilling bool) (status CLIStatus, err error) {
+	// Resolve TMPDIR before changing working directories. Gemini copies
+	// credentials into this session, so reject checkout paths before creation.
+	base, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return status, err
+	}
+	if err := reviewerRoots(checkouts).check(base); err != nil {
+		return status, fmt.Errorf("unsafe preflight temporary directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(base, "cora-preflight-")
 	if err != nil {
 		return status, err
 	}
 	defer func() {
 		err = errors.Join(err, processx.RemoveAllWritable(dir))
 	}()
-	env := reviewerEnvironment(reviewerRoots{repoRoot, dir}, allowAPIBilling, dir)
+	roots := append(reviewerRoots{dir}, checkouts...)
+	env := reviewerEnvironment(roots, allowAPIBilling, dir)
 	switch name {
 	case "codex":
-		return checkCodex(ctx, repoRoot, cfg.Command, dir, env, cfg.Model, cfg.Effort, allowAPIBilling)
+		return checkCodex(ctx, roots, cfg.Command, dir, env, cfg.Model, cfg.Effort, allowAPIBilling)
 	case "claude":
-		return checkClaude(ctx, repoRoot, cfg, dir, env, allowAPIBilling)
+		return checkClaude(ctx, roots, cfg, dir, env, allowAPIBilling)
 	case "gemini":
 		status = CLIStatus{Tool: cfg.Command, ModelSupport: "unknown"}
-		path, err := locateGemini(reviewerRoots{repoRoot, dir}, cfg.Command)
+		path, err := locateGemini(roots, cfg.Command)
 		if err != nil {
 			return status, err
 		}
@@ -53,7 +63,7 @@ func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, 
 		if err := os.Mkdir(empty, 0o700); err != nil {
 			return status, err
 		}
-		workspace, env, _, auth, err := prepareGeminiSession(dir, cfg, Request{RepoRoot: repoRoot, WorkDir: empty, AllowAPIBilling: allowAPIBilling})
+		workspace, env, _, auth, err := prepareGeminiSession(dir, cfg, Request{WorkDir: empty, AllowAPIBilling: allowAPIBilling}, roots...)
 		if err != nil {
 			return status, err
 		}
@@ -65,9 +75,9 @@ func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, 
 	}
 }
 
-func checkClaude(ctx context.Context, repoRoot string, cfg config.Reviewer, dir string, env []string, allowAPIBilling bool) (CLIStatus, error) {
+func checkClaude(ctx context.Context, roots reviewerRoots, cfg config.Reviewer, dir string, env []string, allowAPIBilling bool) (CLIStatus, error) {
 	status := CLIStatus{Tool: cfg.Command, ModelSupport: "unknown"}
-	path, err := absoluteCommand(reviewerRoots{repoRoot, dir}, cfg.Command)
+	path, err := absoluteCommand(roots, cfg.Command)
 	if err != nil {
 		return status, fmt.Errorf("find Claude CLI: %w", err)
 	}

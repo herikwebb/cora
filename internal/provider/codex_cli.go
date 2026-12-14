@@ -145,20 +145,21 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, _, result := processx.Capture(versionCtx, path, dir, env, "--version")
 		cancel()
+		candidate := CLIStatus{Tool: path, ModelSupport: "unknown"}
 		if err := ctx.Err(); err != nil {
-			return selected, err
+			return codexSelection{CLIStatus: candidate}, err
 		}
 		if result.Err != nil {
 			// An explicitly selected wrapper may only support login and
 			// exec. Never skip its login check or ignore caller cancellation.
 			if pinned && (result.ExitCode > 0 || errors.Is(result.Err, context.DeadlineExceeded)) {
-				return codexSelection{CLIStatus: CLIStatus{Tool: path, ModelSupport: "unknown"}}, nil
+				return codexSelection{CLIStatus: candidate}, nil
 			}
-			failed.CLIStatus = CLIStatus{Tool: path, ModelSupport: "unknown"}
+			failed.CLIStatus = candidate
 			versionErr = fmt.Errorf("could not run Codex --version with %s: %w", path, result.Err)
 			continue
 		}
-		candidate := CLIStatus{Tool: path, ToolVersion: strings.TrimSpace(string(out)), ModelSupport: "unknown"}
+		candidate.ToolVersion = strings.TrimSpace(string(out))
 		version := codexVersion(candidate.ToolVersion)
 		// Avoid invoking additional subcommands on unrecognized wrappers.
 		if version != "" {
@@ -205,8 +206,8 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 // known actionable phrases in diagnostics, never arbitrary stderr.
 var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not signed in|not authenticated|logged out|signed out|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
 
-func checkCodex(ctx context.Context, repoRoot, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
-	paths, err := codexCandidates(reviewerRoots{repoRoot, dir}, command, codexFallbackPaths())
+func checkCodex(ctx context.Context, roots reviewerRoots, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
+	paths, err := codexCandidates(roots, command, codexFallbackPaths())
 	if err != nil {
 		return CLIStatus{Tool: command, ModelSupport: "unknown"}, err
 	}
@@ -226,7 +227,11 @@ func (s codexSelection) authenticate(ctx context.Context, dir string, env []stri
 		if ctx.Err() != nil {
 			return primary, ctx.Err()
 		}
-		if status, loginErr := codexLogin(ctx, candidate, dir, env, allowAPIBilling); loginErr == nil {
+		status, loginErr := codexLogin(ctx, candidate, dir, env, allowAPIBilling)
+		if ctx.Err() != nil {
+			return status, ctx.Err()
+		}
+		if loginErr == nil {
 			return status, nil
 		}
 	}

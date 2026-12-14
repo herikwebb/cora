@@ -92,6 +92,7 @@ Gemini is an optional third reviewer.
 
 By default Codex must report `Logged in using ChatGPT` on stdout or stderr.
 Ambiguous or conflicting login messages fail the billing check.
+API billing opt-in also accepts an affirmative API-key login.
 Claude requires first-party
 Claude.ai subscription authentication by default.
 
@@ -103,7 +104,9 @@ ties with an unrecognized version favor `PATH`. Use a full path or a custom
 command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
 Codex commands must be outside the checkout and disposable workspace,
 including any intermediate symlinks. Codex subprocesses omit relative
-directories and directories inside either tree from `PATH`.
+directories and directories inside either tree from `PATH`. Script wrappers
+must also use an external interpreter, including when `/usr/bin/env` finds it
+on the filtered `PATH`.
 A pinned wrapper that rejects or times out on `--version` must still pass the
 login check. Its version and model support stay unknown. If every automatically
 discovered CLI fails its version check, CORA reports the last failure.
@@ -144,16 +147,20 @@ a specific trusted Git revision.
 target's effective configuration. Plain `plan` never launches a provider CLI.
 
 Keep reviewer executables and auto-fix commands outside the reviewed checkout.
+When using `-C`, provider checks also exclude the checkout where you launched
+CORA, even if the target is a symlink outside Git.
 CORA checks each link in the executable path before running it. Provider
 processes also exclude relative directories and paths into the checkout
 from `PATH`. CORA verifies script interpreters too, including those selected by
-`/usr/bin/env`. Use a direct interpreter path or a simple `env` command when
-a wrapper uses options that cannot be verified locally.
+`/usr/bin/env`. Every interpreter that `env` can try on `PATH` must be external.
+Nested `env` invocations are rejected. Use a direct interpreter path or a
+single `env` command in wrappers.
 Relative command paths start at the directory where you launched CORA.
 Use a trusted external wrapper or an installed provider CLI.
 
-These checks run the configured executables in temporary directories. They
-inspect versions and local authentication, including Gemini's cached login
+These checks run the configured executables in temporary directories. Keep
+`TMPDIR` outside the checkout, including when it points through a symlink.
+The checks inspect versions and local authentication, including Gemini's cached login
 and isolated configuration when enabled. Use `--allow-api-billing` to check
 the same authentication policy as a review with that option. Neither command
 sends a prompt, runs validation, acquires a provider slot, or creates a review.

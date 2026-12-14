@@ -134,9 +134,10 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 		EscalationCause: c.EscalationCause,
 		FailureKind:     "provider_setup", Usage: codexSetupUsage(),
 	}
-	env := reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, request.AllowAPIBilling, request.RuntimeDir)
+	roots := reviewerRoots{request.RepoRoot, request.WorkDir}
+	env := reviewerEnvironment(roots, request.AllowAPIBilling, request.RuntimeDir)
 
-	status, err := checkCodex(parent, request.RepoRoot, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
+	status, err := checkCodex(parent, roots, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.Error = err.Error()
@@ -301,8 +302,9 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 		FailureKind: "provider_setup", Usage: codexSetupUsage(),
 		Model: cfg.Model, ModelSource: "configured", Effort: cfg.Effort,
 	}
-	env := reviewerEnvironment(reviewerRoots{request.RepoRoot}, request.AllowAPIBilling, "")
-	status, err := checkCodex(parent, request.RepoRoot, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
+	roots := reviewerRoots{request.RepoRoot}
+	env := reviewerEnvironment(roots, request.AllowAPIBilling, "")
+	status, err := checkCodex(parent, roots, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.Error = err.Error()
@@ -426,9 +428,10 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
 	}
-	env := reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, request.AllowAPIBilling, request.RuntimeDir)
+	roots := reviewerRoots{request.RepoRoot, request.WorkDir}
+	env := reviewerEnvironment(roots, request.AllowAPIBilling, request.RuntimeDir)
 
-	status, err := checkClaude(parent, request.RepoRoot, c.Config, request.WorkDir, env, request.AllowAPIBilling)
+	status, err := checkClaude(parent, roots, c.Config, request.WorkDir, env, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.Error = err.Error()
