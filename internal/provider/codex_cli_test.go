@@ -433,3 +433,52 @@ func TestCodexAPILoginRequiresPositiveStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexValidatesTheInterpreterSelectedByEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	source, workspace, external := t.TempDir(), t.TempDir(), t.TempDir()
+	marker := filepath.Join(external, "executed")
+	wrapper := filepath.Join(external, "wrapper")
+	script := `#!/usr/bin/env node
+case "$1" in
+  --version) echo wrapper ;;
+  login) echo "Logged in using ChatGPT" ;;
+  *) exit 7 ;;
+esac
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{source, workspace} {
+		bin := t.TempDir()
+		node := filepath.Join(root, "node")
+		if err := os.WriteFile(node, []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 2\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(node, filepath.Join(bin, "node")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		cfg := config.Reviewer{Command: wrapper}
+		result := (Codex{Config: cfg}).Review(t.Context(), Request{RepoRoot: source, WorkDir: workspace})
+		fix := RunCodexFix(t.Context(), config.AutoFix{Command: wrapper}, FixRequest{RepoRoot: root})
+		if !strings.Contains(result.Error, "outside the reviewed checkout") || !strings.Contains(fix.Error, "outside the reviewed checkout") {
+			t.Errorf("interpreter at %s: review=%+v fix=%+v", node, result, fix)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed a checkout interpreter")
+	}
+	// Directory entries excluded from the child PATH must also be ignored
+	// during validation, leaving the external interpreter available.
+	if err := os.WriteFile(filepath.Join(external, "node"), []byte("#!/bin/sh\nexec /bin/sh \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{source, workspace, external}, string(os.PathListSeparator)))
+	env := reviewerEnvironment(reviewerRoots{source, workspace}, false, "")
+	if got, err := checkCodex(t.Context(), source, wrapper, workspace, env, "", "", false); err != nil || got.Auth != "chatgpt" {
+		t.Fatalf("trusted interpreter rejected: %+v, %v", got, err)
+	}
+}

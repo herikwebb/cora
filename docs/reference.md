@@ -67,7 +67,9 @@ ties with an unrecognized version favor `PATH`. Use a full path or a custom
 command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
 Codex commands must be outside the checkout and disposable workspace,
 including any intermediate symlinks. Codex subprocesses omit relative
-directories and directories inside either tree from `PATH`.
+directories and directories inside either tree from `PATH`. Script wrappers
+must also use an external interpreter, including when `/usr/bin/env` finds it
+on the filtered `PATH`.
 A pinned wrapper that rejects or times out on `--version` must still pass the
 login check. Its version and model support stay unknown. If every automatically
 discovered CLI fails its version check, CORA reports the last failure.

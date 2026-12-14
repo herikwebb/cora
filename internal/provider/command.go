@@ -1,10 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	processx "github.com/herikwebb/cora/internal/process"
@@ -34,20 +37,23 @@ func reviewerEnvironment(roots reviewerRoots, allowAPIBilling bool, runtimeDir s
 		if !ok {
 			continue
 		}
-		var safe []string
-		for _, dir := range filepath.SplitList(path) {
-			if !filepath.IsAbs(dir) || roots.check(dir) != nil {
-				continue
-			}
-			safe = append(safe, dir)
-		}
-		// An empty PATH can mean the current working directory.
-		if len(safe) == 0 {
-			safe = []string{os.DevNull}
-		}
-		env[i] = "PATH=" + strings.Join(safe, string(os.PathListSeparator))
+		env[i] = "PATH=" + roots.searchPath(path)
 	}
 	return env
+}
+
+func (roots reviewerRoots) searchPath(path string) string {
+	var safe []string
+	for _, dir := range filepath.SplitList(path) {
+		if filepath.IsAbs(dir) && roots.check(dir) == nil {
+			safe = append(safe, dir)
+		}
+	}
+	// An empty PATH can mean the current working directory.
+	if len(safe) == 0 {
+		return os.DevNull
+	}
+	return strings.Join(safe, string(os.PathListSeparator))
 }
 
 // Resolve relative commands before switching to a private working directory.
@@ -68,10 +74,94 @@ func absoluteCommand(roots reviewerRoots, command string) (string, error) {
 		}
 		path = cwd + string(filepath.Separator) + path
 	}
-	if err := roots.check(path); err != nil {
+	if err := roots.checkExecutable(path, roots.searchPath(os.Getenv("PATH"))); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+// Check the actual script interpreter, including env's PATH lookup. A retained
+// directory may contain a single interpreter symlink into the checkout.
+func (roots reviewerRoots) checkExecutable(path, searchPath string) error {
+	for depth := 0; depth < 8; depth++ {
+		if err := roots.check(path); err != nil {
+			return err
+		}
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("expected a regular executable at %q", path)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		header, err := io.ReadAll(io.LimitReader(file, 4096))
+		_ = file.Close()
+		if err != nil || !bytes.HasPrefix(header, []byte("#!")) {
+			return err
+		}
+		line, _, complete := bytes.Cut(header[2:], []byte("\n"))
+		args := strings.Fields(string(line))
+		if len(args) == 0 || !filepath.IsAbs(args[0]) || (!complete && len(header) == 4096) {
+			return fmt.Errorf("cannot verify interpreter of %q", path)
+		}
+		path = args[0]
+		if err := roots.check(path); err != nil {
+			return err
+		}
+		if !isEnvCommand(path) {
+			continue
+		}
+		args = args[1:]
+		if len(args) > 0 && (args[0] == "-S" || args[0] == "--split-string") {
+			args = args[1:]
+		} else if len(args) != 1 {
+			return fmt.Errorf("cannot verify interpreter arguments to %q", path)
+		}
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") || strings.ContainsAny(args[0], "=$\\'\"") {
+			return fmt.Errorf("cannot verify interpreter selected by %q", path)
+		}
+		path, err = interpreterPath(args[0], searchPath)
+		if err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("too many nested script interpreters")
+}
+
+func isEnvCommand(path string) bool {
+	if path == "/usr/bin/env" || path == "/bin/env" {
+		return true
+	}
+	env, err := os.Stat("/usr/bin/env")
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && os.SameFile(info, env)
+}
+
+func interpreterPath(name, searchPath string) (string, error) {
+	if filepath.IsAbs(name) {
+		return name, nil
+	}
+	if !strings.ContainsRune(name, filepath.Separator) {
+		for _, dir := range filepath.SplitList(searchPath) {
+			if !filepath.IsAbs(dir) {
+				return "", fmt.Errorf("cannot verify interpreter %q on a relative PATH", name)
+			}
+			if candidate, err := exec.LookPath(dir + string(filepath.Separator) + name); err == nil {
+				return candidate, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("cannot locate interpreter %q", name)
 }
 
 // Inspect every symlink, including links whose final target is external.
