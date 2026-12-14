@@ -410,12 +410,14 @@ available.
 ### Run pytest in a project environment
 
 Use `--python` with a trusted virtual environment or interpreter that already
-has pytest and your project's test dependencies installed. For example, with
-a Git-ignored `.venv` at the repository root, first check the environment, then
-preview the command and authorize the host check for a trusted change.
+has pytest and your project's test dependencies installed. Python runs
+in isolated mode (`-I`), so it must find pytest without `PYTHONPATH` or
+the user site-packages directory. With a Git-ignored `.venv` at the
+repository root, first check the environment, then preview the command
+and authorize the host check for a trusted change.
 
 ```bash
-.venv/bin/python -m pytest --version
+.venv/bin/python -I -m pytest --version
 cora plan --base origin/main --python .venv --allow-unsafe-checks
 cora review --base origin/main --python .venv --allow-unsafe-checks
 ```
