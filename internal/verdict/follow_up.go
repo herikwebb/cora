@@ -85,9 +85,20 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 func matchFollowUp(previous, current []model.ConsolidatedFinding) (map[string][]string, map[string]bool) {
 	links := make(map[string][]string)
 	matched := make(map[string]bool)
-	for _, old := range previous {
-		for _, f := range current {
-			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) || slices.Contains(f.SourceIDs, old.ID) {
+	for _, f := range current {
+		for _, old := range previous {
+			if slices.Contains(f.SourceIDs, old.ID) {
+				links[old.ID] = append(links[old.ID], f.ID)
+				matched[f.ID] = true
+			}
+		}
+		// A moved finding can occupy a resolved finding's old line and
+		// inherit its location-derived ID. Trust explicit reviewer links first.
+		if matched[f.ID] {
+			continue
+		}
+		for _, old := range previous {
+			if f.ID == old.ID || slices.Contains(f.HistoricalFindingIDs, old.ID) {
 				links[old.ID] = append(links[old.ID], f.ID)
 				matched[f.ID] = true
 			}
