@@ -112,6 +112,39 @@ func PrepareResume(ctx context.Context, repo gitx.Repo, loopID string) (ResumePl
 	if err != nil {
 		return ResumePlan{}, fmt.Errorf("resolve paused review run: %w", err)
 	}
+	index := iterationIndex(loop.Iterations, loop.ResumeIteration)
+	if index < 0 || index != len(loop.Iterations)-1 || loop.Iterations[index].ReviewRunID != loop.ResumeReviewRunID {
+		return ResumePlan{}, errors.New("paused review is not the latest recorded auto-fix iteration")
+	}
+	iteration := loop.Iterations[index]
+	if iteration.ReviewScope == "approved-baseline" {
+		// The initial fix may reuse an independent approval. It was never a
+		// child of this loop, so bind it through the recorded baseline instead.
+		if loop.ResumePhase != "fix" || loop.ResumeIteration != 1 || iteration.Fix == nil ||
+			loop.BaselineRunID != reviewRun.ID || iteration.ApprovalBaselineRunID != reviewRun.ID ||
+			loop.InitialDiffHash != current.DiffHash || loop.BaselineDiffHash != current.DiffHash ||
+			iteration.ApprovalBaselineHash != current.DiffHash || iteration.ReviewDiffHash != current.DiffHash ||
+			iteration.FullDiffHash != current.DiffHash {
+			return ResumePlan{}, errors.New("paused fix does not match the initial approved baseline")
+		}
+		approved, err := record.LoadApprovedBaseline(reviewRun)
+		if err != nil {
+			return ResumePlan{}, fmt.Errorf("load paused approval: %w", err)
+		}
+		if approved.Manifest.RunID != reviewRun.ID || approved.Decision.RunID != reviewRun.ID ||
+			!sameTargetLineage(approved.Manifest.Target, current) {
+			return ResumePlan{}, errors.New("paused approval is not bound to the recorded run and exact diff")
+		}
+		compatible, err := approvedBaselineCompatible(ctx, repo, approved, *loop.ReviewPolicy, current)
+		if err != nil {
+			return ResumePlan{}, fmt.Errorf("validate paused approval: %w", err)
+		}
+		if !compatible {
+			return ResumePlan{}, errors.New("paused approval no longer matches the review policy or outstanding findings")
+		}
+		plan.ReviewRun, plan.Decision, plan.Manifest = reviewRun, approved.Decision, approved.Manifest
+		return plan, nil
+	}
 	decision, err := record.LoadDecision(reviewRun)
 	if err != nil {
 		return ResumePlan{}, fmt.Errorf("load paused review decision: %w", err)
@@ -131,10 +164,6 @@ func PrepareResume(ctx context.Context, repo gitx.Repo, loopID string) (ResumePl
 	}
 	if manifest.AutoFixIteration != loop.ResumeIteration {
 		return ResumePlan{}, errors.New("paused review iteration does not match its parent loop")
-	}
-	index := iterationIndex(loop.Iterations, loop.ResumeIteration)
-	if index < 0 || index != len(loop.Iterations)-1 || loop.Iterations[index].ReviewRunID != loop.ResumeReviewRunID {
-		return ResumePlan{}, errors.New("paused review is not the latest recorded auto-fix iteration")
 	}
 	if manifest.Target.BaseSHA != decision.BaseSHA || manifest.Target.HeadSHA != decision.HeadSHA || manifest.Target.DiffHash != decision.DiffHash {
 		return ResumePlan{}, errors.New("paused review manifest and decision target do not match")

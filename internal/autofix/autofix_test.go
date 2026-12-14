@@ -1255,3 +1255,44 @@ func TestNewerFindingPreventsApprovalReuseWithDisabledReviewerOverride(t *testin
 		t.Fatalf("did not re-review the exact target with a newly blocking finding: baseline=%s calls=%d", loop.BaselineRunID, len(reviewer.targets))
 	}
 }
+
+func TestFixQuotaResumeAfterReusingStandaloneApproval(t *testing.T) {
+	repo, initial := autoFixTestRepo(t)
+	agentPath := filepath.Join(t.TempDir(), "codex")
+	writeQuotaThenFixAgent(t, agentPath, filepath.Join(t.TempDir(), "attempted"))
+	cfg := autoFixConfig(agentPath)
+	cfg.Reviewers.Claude.Enabled = false
+	cfg.MinimumApprovals = 1
+	cfg.AutoFix.Threshold = "minor"
+	baseline := writeAutoFixApprovalBaseline(t, repo, initial, cfg)
+	cfg.Reviewers.Claude.Model = "unused-override"
+	reviewer := &deltaAwareReviewer{t: t, initial: initial}
+	runner := Runner{Reviewer: reviewer}
+	ctx := context.Background()
+	paused, err := runner.Run(ctx, repo, initial, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.State != model.StatePaused || paused.ResumePhase != "fix" || paused.ResumeReviewRunID != baseline.ID {
+		t.Fatalf("expected a quota pause after approval reuse: %#v", paused)
+	}
+	run := record.Run{ID: paused.LoopID, Path: paused.RecordPath}
+	paused.Iterations[0].ApprovalBaselineHash = "mismatch"
+	if err := writeLoop(run, &paused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareResume(ctx, repo, paused.LoopID); err == nil {
+		t.Fatal("accepted a mismatched baseline hash")
+	}
+	paused.Iterations[0].ApprovalBaselineHash = initial.DiffHash
+	if err := writeLoop(run, &paused); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := runner.Resume(ctx, repo, paused.LoopID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.State != model.StateApproved || len(resumed.Iterations) != 3 || len(resumed.Iterations[0].FixAttempts) != 2 || reviewer.deltaCalls != 1 || reviewer.fullCalls != 1 {
+		t.Fatalf("approval reuse did not survive a quota pause: %#v", resumed)
+	}
+}
