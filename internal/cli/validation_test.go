@@ -228,3 +228,40 @@ test "$*" = "-m pytest" && test -z "$PYTHONPATH" && test -f test_app.py && test 
 		t.Fatalf("did not use the venv symlink: %v", err)
 	}
 }
+
+func TestPythonExecutableFollowsDirectoryBeforeParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires directory symlinks")
+	}
+	root := t.TempDir()
+	releases := filepath.Join(root, "releases")
+	if err := os.MkdirAll(filepath.Join(releases, "current"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(releases, "current"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{root, releases} {
+		bin := filepath.Join(base, "env", "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(binary, filepath.Join(bin, "python")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(releases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(resolved, "env", "bin", "python")
+	for _, input := range []string{"link/../env", "link/../env/bin/python", root + "/link/../env"} {
+		if got, err := pythonExecutable(root, input); err != nil || got != want {
+			t.Errorf("pythonExecutable(%q) = %q, %v, want %q", input, got, err, want)
+		}
+	}
+}

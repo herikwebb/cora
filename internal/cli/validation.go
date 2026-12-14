@@ -52,8 +52,24 @@ func applyValidationProfiles(ctx context.Context, repo gitx.Repo, target model.T
 
 func pythonExecutable(root, path string) (string, error) {
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
+		// Joining with filepath.Join would collapse symlink/.. before the
+		// filesystem can resolve the directory symlink.
+		path = root + string(filepath.Separator) + path
 	}
+	if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		// Resolve only the directory, even on direct interpreter paths. Python
+		// uses the location of the final symlink to locate pyvenv.cfg.
+		dir, file := filepath.Split(path)
+		if file == ".." {
+			dir, file = path, ""
+		}
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", fmt.Errorf("resolve Python interpreter directory: %w", err)
+		}
+		path = filepath.Join(resolved, file)
+	}
+	path = filepath.Clean(path)
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		if runtime.GOOS == "windows" {
 			path = filepath.Join(path, "Scripts", "python.exe")
