@@ -135,6 +135,7 @@ func TestPythonVenvPlanAndReview(t *testing.T) {
 	gitCLI(t, root, "config", "user.name", "CORA Test")
 	gitCLI(t, root, "config", "user.email", "cora@example.invalid")
 	codex := filepath.Join(t.TempDir(), "codex")
+	writeApprovalFixture(t, codex, "test_app.py")
 	if err := os.WriteFile(codex, []byte(`#!/bin/sh
 case "$1" in
   --version) echo "codex-cli test"; exit 0 ;;
@@ -143,7 +144,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reassessments":null,"reviewed_paths":["test_app.py"],"omitted_paths":[],"residual_risks":[]}' > "$2"
+cat "$0.report" > "$2"
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
