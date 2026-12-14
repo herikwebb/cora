@@ -82,9 +82,20 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 	contents := []byte(value)
 	fields, err := geminiReportObject(contents, "report", []string{
 		"schema_version", "verdict", "context_complete", "summary", "findings", "reviewed_paths", "omitted_paths", "residual_risks",
-	}, nil)
+	}, []string{"reassessments"}, "reassessments")
 	if err != nil {
 		return model.ReviewReport{}, err
+	}
+	if raw := fields["reassessments"]; raw != nil {
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return model.ReviewReport{}, fmt.Errorf("invalid reassessments: %w", err)
+		}
+		for i, item := range items {
+			if _, err := geminiReportObject(item, fmt.Sprintf("reassessments[%d]", i), []string{"finding_id", "status", "evidence"}, nil); err != nil {
+				return model.ReviewReport{}, err
+			}
+		}
 	}
 	for _, field := range []string{"reviewed_paths", "omitted_paths", "residual_risks"} {
 		if err := geminiStringArray(fields[field], field); err != nil {
@@ -138,8 +149,11 @@ func parseGeminiReportText(value string) (model.ReviewReport, error) {
 	return report, nil
 }
 
-func geminiReportObject(contents []byte, location string, required, nullable []string) (map[string]json.RawMessage, error) {
+func geminiReportObject(contents []byte, location string, required, nullable []string, optional ...string) (map[string]json.RawMessage, error) {
 	allowed := make(map[string]bool, len(required))
+	for _, field := range optional {
+		allowed[field] = true
+	}
 	for _, field := range required {
 		allowed[field] = true
 	}

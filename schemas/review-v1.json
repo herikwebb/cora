@@ -9,6 +9,7 @@
     "context_complete",
     "summary",
     "findings",
+    "reassessments",
     "reviewed_paths",
     "omitted_paths",
     "residual_risks"
@@ -67,6 +68,20 @@
               "preconditions": { "type": "array", "items": { "type": "string" } }
             }
           }
+        }
+      }
+    },
+    "reassessments": {
+      "description": "One explicit recheck per prior finding in a follow-up review. Use null outside a follow-up.",
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["finding_id", "status", "evidence"],
+        "properties": {
+          "finding_id": { "type": "string" },
+          "status": { "type": "string", "enum": ["resolved", "unresolved", "uncertain"] },
+          "evidence": { "type": "string" }
         }
       }
     },

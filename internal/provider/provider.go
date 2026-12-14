@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -712,7 +713,7 @@ func claudeFinalizationPrompt(candidate model.ReviewReport, reason string) (stri
 
 Repository tools are mechanically disabled. Do not investigate, speculate, or add findings. Return only the required structured report, using the inspection evidence below.
 
-- Preserve verdict, context_complete, summary, every finding, and all reviewed_paths, omitted_paths, and residual_risks exactly.
+- Preserve verdict, context_complete, summary, every finding, and all reassessments, reviewed_paths, omitted_paths, and residual_risks exactly.
 - Finalization cannot upgrade, weaken, or otherwise rewrite the inspection evidence.
 - Normalize the evidence to the supplied schema and finish immediately.
 
@@ -1651,6 +1652,22 @@ func validateReport(report model.ReviewReport) error {
 	case "approve", "request_changes", "abstain":
 	default:
 		return fmt.Errorf("invalid verdict %q", report.Verdict)
+	}
+	seen := make(map[string]bool)
+	for i, item := range report.Reassessments {
+		if strings.TrimSpace(item.FindingID) == "" || strings.TrimSpace(item.Evidence) == "" || seen[item.FindingID] {
+			return fmt.Errorf("reassessment %d requires a unique finding ID and supporting evidence", i)
+		}
+		seen[item.FindingID] = true
+		switch item.Status {
+		case "resolved", "uncertain":
+		case "unresolved":
+			if !slices.ContainsFunc(report.Findings, func(f model.Finding) bool { return f.ID == item.FindingID }) {
+				return fmt.Errorf("unresolved reassessment %q requires a current finding with the same ID", item.FindingID)
+			}
+		default:
+			return fmt.Errorf("reassessment %d has invalid status %q", i, item.Status)
+		}
 	}
 	for i, finding := range report.Findings {
 		switch finding.Severity {

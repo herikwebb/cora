@@ -30,6 +30,27 @@ func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
 	}
 }
 
+func TestReassessmentValidation(t *testing.T) {
+	with := func(items string) string {
+		return strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[],"reassessments":`+items, 1)
+	}
+	item := `{"finding_id":"old","status":"resolved","evidence":"Default added"}`
+	if report, err := parseGeminiReportText(with("[" + item + "]")); err != nil || len(report.Reassessments) != 1 {
+		t.Fatalf("report = %#v, %v", report, err)
+	}
+	for _, items := range []string{
+		"[" + item + "," + item + "]",
+		"[" + strings.Replace(item, "resolved", "unresolved", 1) + "]",
+		"[" + strings.Replace(item, "resolved", "accepted", 1) + "]",
+		"[" + strings.Replace(item, "Default added", "", 1) + "]",
+		`[{"finding_id":"old","status":"resolved"}]`,
+	} {
+		if _, err := parseGeminiReportText(with(items)); err == nil {
+			t.Fatalf("accepted %s", items)
+		}
+	}
+}
+
 func TestParseGeminiReportTextRequiresEveryTopLevelField(t *testing.T) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(geminiValidReport), &fields); err != nil {

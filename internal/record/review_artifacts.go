@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -112,6 +113,12 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	}
 	if err := webevidence.ValidatePromptBinding(run.Path, manifest.WebEvidence, prompt); err != nil {
 		return err
+	}
+	if manifest.FollowUp != nil {
+		context, err := json.Marshal(manifest.FollowUp)
+		if err != nil || !bytes.Contains(prompt, []byte("\nFollow-up context: "+string(context)+"\n")) {
+			return errors.New("follow-up context does not match the recorded prompt")
+		}
 	}
 
 	if manifest.WebEvidence == nil {
