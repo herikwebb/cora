@@ -93,3 +93,44 @@ func readUntracked(source *os.Root, name string) (string, []byte, error) {
 		return "", nil, fmt.Errorf("unsupported untracked entry (%s), expected a regular file or symlink", info.Mode().Type())
 	}
 }
+
+// A separate line outside any hunk keeps the replay boundary in the checksum.
+// Text hunk lines always have a prefix, and Git binary data contains no spaces.
+const rawPatchBoundary = "\n# Literal untracked files (no checkout conversion)\n"
+
+func applyWorkingTreePatch(ctx context.Context, root string, patch []byte) (returnErr error) {
+	tracked, raw, hasRaw := bytes.Cut(patch, []byte(rawPatchBoundary))
+	apply := func(data []byte) error {
+		return gitInput(ctx, root, data, "apply", "--binary", "--whitespace=nowarn", "-")
+	}
+	if !hasRaw {
+		return apply(tracked)
+	}
+	if len(tracked) > 0 {
+		if err := apply(tracked); err != nil {
+			return err
+		}
+	}
+	// The untracked blobs already contain working-tree bytes. Override attributes
+	// only during their application in the disposable clone. Leave the ordinary
+	// tracked patch and all later reviewer commands under Git's usual rules.
+	clone, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer clone.Close()
+	if err := clone.MkdirAll(".git/info", 0o700); err != nil {
+		return err
+	}
+	const attrs = ".git/info/attributes"
+	file, err := clone.OpenFile(attrs, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { returnErr = errors.Join(returnErr, clone.Remove(attrs)) }()
+	_, err = file.WriteString("* -text -crlf !eol -ident !filter !working-tree-encoding\n")
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return apply(raw)
+}

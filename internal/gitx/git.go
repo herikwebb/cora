@@ -151,7 +151,7 @@ func (r Repo) PrepareDisposableWorkspaceSnapshot(ctx context.Context, target mod
 	if !workingTreeTarget(target) {
 		return workspace, nil
 	}
-	err = gitInput(ctx, workspace.Root, patch, "apply", "--binary", "--whitespace=nowarn", "-")
+	err = applyWorkingTreePatch(ctx, workspace.Root, patch)
 	if err != nil {
 		_ = workspace.Close(context.Background())
 		return Workspace{}, fmt.Errorf("materialize working-tree snapshot: %w", err)
@@ -544,7 +544,11 @@ func (r Repo) renderWorkingTreeDiff(ctx context.Context, baseSHA string, environ
 	if err != nil {
 		return nil, fmt.Errorf("render untracked files: %w", err)
 	}
-	return append(diff, untracked...), nil
+	if len(untracked) > 0 {
+		diff = append(diff, rawPatchBoundary...)
+		diff = append(diff, untracked...)
+	}
+	return diff, nil
 }
 
 // ChangedPaths returns the repository-relative paths represented by a target.
