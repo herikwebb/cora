@@ -159,7 +159,10 @@ enabled = false
 	if out, err := runDoctorCLI(t, "doctor", "--allow-api-billing"); err != nil || !strings.Contains(out, "Ready: true") || !strings.Contains(out, "api-or-other") || !strings.Contains(out, command) {
 		t.Fatalf("explicit billing policy = %q, %v", out, err)
 	}
-	for _, login := range []string{"echo 'Not logged in'", "echo 'API key'; echo 'Not logged in' >&2"} {
+	for _, login := range []string{
+		":", "echo 'Unauthenticated'", "echo 'Logged in: false' >&2", "echo 'Not logged in'",
+		"echo 'API key'; echo 'Not logged in' >&2", "echo 'Logged in using ChatGPT'; echo 'API key' >&2",
+	} {
 		script := "#!/bin/sh\ncase $1 in --version) echo wrapper ;; login) " + login + " ;; *) exit 2 ;; esac\n"
 		if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
 			t.Fatal(err)

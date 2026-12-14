@@ -237,6 +237,25 @@ func (s codexSelection) authenticate(ctx context.Context, dir string, env []stri
 	return primary, err
 }
 
+// Require the complete status on every nonempty line. A diagnostic that
+// merely mentions an API key or conflicts with the other stream is ambiguous.
+var codexAPILogin = regexp.MustCompile(`(?i)^((logged in )?using (an? )?)?api[ -]key( - sk-\S+)?$`)
+
+func codexUsesAPIKey(stdout, stderr []byte) bool {
+	confirmed := false
+	for _, line := range strings.Split(string(stdout)+"\n"+string(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !codexAPILogin.MatchString(line) {
+			return false
+		}
+		confirmed = true
+	}
+	return confirmed
+}
+
 func codexLogin(ctx context.Context, status CLIStatus, dir string, env []string, allowAPIBilling bool) (CLIStatus, error) {
 	authCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -252,7 +271,7 @@ func codexLogin(ctx context.Context, status CLIStatus, dir string, env []string,
 	case allowAPIBilling:
 		// Some wrappers return success even when their status reports a
 		// failed login. Opting in to API billing still requires credentials.
-		if codexLoginDiagnostic.Match(stdout) || codexLoginDiagnostic.Match(stderr) {
+		if !codexUsesAPIKey(stdout, stderr) {
 			return status, errors.New("Codex authentication check failed. Check your login with codex login status")
 		}
 		status.Auth = "api-or-other"
