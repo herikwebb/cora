@@ -100,8 +100,9 @@ cora plan --base origin/main --preflight
 
 `doctor` checks every enabled reviewer role in your personal settings and the
 built-in defaults. It works outside a repository and requires no changes.
-Inside a checkout, Git must be able to identify its root before any reviewer
-runs. Use `--base` to also read settings from a specific trusted Git revision.
+Inside a checkout, `doctor` first verifies that Git is installed outside the
+checkout and can identify its root. Use `--base` to also read settings from
+a specific trusted Git revision.
 `plan --preflight` checks the scheduled and conditional reviewers in the
 target's effective configuration. Plain `plan` never launches a provider CLI.
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -282,5 +283,56 @@ enabled=false
 	}
 	if _, err := os.Stat("wrapper.ran"); !os.IsNotExist(err) {
 		t.Fatal("executed a checkout wrapper after discovery failed")
+	}
+}
+
+func TestDoctorNeverStartsGitFromCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root, external := t.TempDir(), t.TempDir()
+	gitCLI(t, root, "init", "-b", "main")
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(external, "executed")
+	git := filepath.Join(bin, "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(git, filepath.Join(external, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(bin)
+	for _, entry := range []string{bin, external} {
+		t.Setenv("PATH", entry)
+		for _, args := range [][]string{{"doctor"}, {"doctor", "--base", "HEAD"}} {
+			if _, err := runDoctorCLI(t, args...); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
+				t.Fatalf("accepted Git from %q for %v: %v", entry, args, err)
+			}
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed Git from the checkout")
+	}
+}
+
+func TestDoctorReportsInterruptedDiscovery(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	gitCLI(t, root, "init", "-b", "main")
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--base", "HEAD"}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		command := newRootCommand()
+		command.SetArgs(append([]string{"-C", root}, args...))
+		err := command.ExecuteContext(ctx)
+		if !errors.Is(err, context.Canceled) || commandErrorExitCode(err, &bytes.Buffer{}) != 130 {
+			t.Fatalf("interrupted %v: %v", args, err)
+		}
 	}
 }

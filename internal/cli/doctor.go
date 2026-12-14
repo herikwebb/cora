@@ -49,25 +49,9 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Personal diagnostics also work outside Git. Inside a checkout,
-			// exclude executables supplied by that checkout even without --base.
-			repo, discoverErr := gitx.Discover(ctx, opts.repo)
-			if discoverErr != nil {
-				if input.Base != "" {
-					return discoverErr
-				}
-				if !outsideCheckout(opts.repo) {
-					return fmt.Errorf("cannot verify the checkout for provider checks: %w", discoverErr)
-				}
-			}
-			if input.Base == "" {
-				cfg, err = config.ApplyRepository(cfg, "", nil)
-			} else {
-				base, resolveErr := repo.ResolveRevision(ctx, input.Base)
-				if resolveErr != nil {
-					return resolveErr
-				}
-				cfg, err = loadTrustedConfig(ctx, repo, cfg, model.Target{BaseSHA: base})
+			repoRoot, cfg, err := doctorConfig(ctx, opts.repo, input.Base, cfg)
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			if err != nil {
 				return err
@@ -77,7 +61,7 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			}
 			// Include every enabled role, even security reviews that would
 			// normally be triggered by the changed paths.
-			report, err := runProviderChecks(ctx, repo.Root, cfg, plannedReviewers(cfg, true))
+			report, err := runProviderChecks(ctx, repoRoot, cfg, plannedReviewers(cfg, true))
 			if err != nil {
 				return err
 			}
@@ -105,34 +89,70 @@ func newDoctorCommand(opts *options) *cobra.Command {
 	return command
 }
 
-// A failed Git lookup can also mean Git is missing or the checkout cannot be
-// inspected. Personal checks may proceed without a root only when no ancestor
-// has a .git file or directory and no explicit Git location is set.
-func outsideCheckout(start string) bool {
-	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
-		return false
-	}
+// Locate checkout markers before executing Git. A failed Git lookup cannot
+// be treated as evidence that the target is outside a checkout.
+func possibleCheckoutRoots(start string) ([]string, error) {
 	dir, err := filepath.Abs(start)
 	if err != nil {
-		return false
+		return nil, err
 	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return false
-	}
+	var roots []string
 	for {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
-			return false
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			roots = append(roots, dir)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return true
+			return roots, nil
 		}
 		dir = parent
 	}
+}
+
+func doctorConfig(ctx context.Context, start, base string, personal config.Config) (string, config.Config, error) {
+	roots, err := possibleCheckoutRoots(start)
+	if err != nil {
+		return "", personal, err
+	}
+	if workTree := os.Getenv("GIT_WORK_TREE"); workTree != "" {
+		roots = append(roots, workTree)
+	}
+	if len(roots) == 0 && os.Getenv("GIT_DIR") == "" && base == "" {
+		cfg, err := config.ApplyRepository(personal, "", nil)
+		return "", cfg, err
+	}
+	if start != "." {
+		cwdRoots, err := possibleCheckoutRoots(".")
+		if err != nil {
+			return "", personal, err
+		}
+		roots = append(roots, cwdRoots...)
+	}
+	git, err := provider.CheckedHostCommand("git", roots...)
+	if err != nil {
+		return "", personal, fmt.Errorf("cannot verify the checkout for provider checks: %w", err)
+	}
+	ctx = gitx.WithExecutable(ctx, git)
+	repo, err := gitx.Discover(ctx, start)
+	if err != nil {
+		return "", personal, fmt.Errorf("cannot verify the checkout for provider checks: %w", err)
+	}
+	if base == "" {
+		cfg, err := config.ApplyRepository(personal, "", nil)
+		return repo.Root, cfg, err
+	}
+	sha, err := repo.ResolveRevision(ctx, base)
+	if err != nil {
+		return "", personal, err
+	}
+	cfg, err := loadTrustedConfig(ctx, repo, personal, model.Target{BaseSHA: sha})
+	return repo.Root, cfg, err
 }
 
 func runProviderChecks(ctx context.Context, repoRoot string, cfg config.Config, reviewers []planReviewer) (doctorReport, error) {
