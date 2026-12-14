@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
+const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reassessments":null,"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
 const geminiValidFinding = `{"id":"F1","severity":"minor","confidence":0.8,"file":"main.go","line":3,"claim":"An edge case fails.","evidence":"The branch skips the guard.","suggested_fix":"Check the guard.","disposition":null,"reachability":null}`
 
 func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
@@ -32,7 +32,7 @@ func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
 
 func TestReassessmentValidation(t *testing.T) {
 	with := func(items string) string {
-		return strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[],"reassessments":`+items, 1)
+		return strings.Replace(geminiValidReport, `"reassessments":null`, `"reassessments":`+items, 1)
 	}
 	item := `{"finding_id":"old","status":"resolved","evidence":"Default added"}`
 	if report, err := parseGeminiReportText(with("[" + item + "]")); err != nil || len(report.Reassessments) != 1 {

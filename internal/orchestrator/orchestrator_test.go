@@ -1994,7 +1994,7 @@ func writeExecutable(t *testing.T, path, contents string) {
 	}
 }
 
-const validReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}`
+const validReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}`
 
 const fakeCodexScript = `#!/bin/sh
 if [ "$1" = "--version" ]; then
