@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -40,15 +39,15 @@ func codexFallbackPaths() []string {
 
 // A custom command or an explicit path pins the executable. Only the default
 // command opts in to discovery, and only the first PATH entry is trusted.
-func codexCandidates(command string, bundles []string) ([]string, error) {
-	path, err := absoluteCommand(command)
+func codexCandidates(repoRoot, command string, bundles []string) ([]string, error) {
+	path, err := absoluteCommand(repoRoot, command)
 	var paths []string
 	if err == nil {
 		paths = append(paths, path)
 	}
 	if command == "codex" {
 		for _, bundle := range bundles {
-			if candidate, lookupErr := exec.LookPath(bundle); lookupErr == nil && !slices.Contains(paths, candidate) {
+			if candidate, lookupErr := absoluteCommand(repoRoot, bundle); lookupErr == nil && !slices.Contains(paths, candidate) {
 				paths = append(paths, candidate)
 			}
 		}
@@ -173,8 +172,8 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 // known actionable phrases in diagnostics, never arbitrary stderr.
 var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not authenticated|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
 
-func checkCodex(ctx context.Context, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
-	paths, err := codexCandidates(command, codexFallbackPaths())
+func checkCodex(ctx context.Context, repoRoot, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
+	paths, err := codexCandidates(repoRoot, command, codexFallbackPaths())
 	if err != nil {
 		return CLIStatus{Tool: command, ModelSupport: "unknown"}, err
 	}

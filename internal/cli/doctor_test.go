@@ -174,7 +174,7 @@ esac
 `)
 	cfg.Escalation.Effort = "ultracode"
 	cfg.Escalation.AdjudicateDisagreements = true
-	report, err := runProviderChecks(context.Background(), cfg, plannedReviewers(cfg, false))
+	report, err := runProviderChecks(context.Background(), "", cfg, plannedReviewers(cfg, false))
 	if err != nil || report.Ready || len(report.Checks) != 2 || len(report.BlockingIssues) != 2 {
 		t.Fatalf("report = %+v, %v", report, err)
 	}
@@ -183,5 +183,53 @@ esac
 	}
 	if !containsSubstring(report.BlockingIssues, "authentication check failed") || strings.Contains(fmt.Sprint(report), "secret-account-details") {
 		t.Fatalf("authentication failure = %+v", report)
+	}
+}
+
+func TestProviderSetupNeverExecutesWrapperChangedByBranch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CORA_PROVIDER_QUEUE_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	gitCLI(t, root, "init", "-b", "main")
+	gitCLI(t, root, "config", "user.name", "CORA Test")
+	gitCLI(t, root, "config", "user.email", "cora@example.invalid")
+	writeCLIFile(t, filepath.Join(root, ".cora", "config.toml"), `minimum_approvals=1
+[reviewers.codex]
+command="./wrapper"
+[reviewers.claude]
+enabled=false
+[escalation]
+enabled=false
+`)
+	if err := os.WriteFile("wrapper", []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitCLI(t, root, "add", ".")
+	gitCLI(t, root, "commit", "-m", "chore: configure wrapper")
+	gitCLI(t, root, "switch", "-c", "feature")
+	marker := filepath.Join(t.TempDir(), "executed")
+	if err := os.WriteFile("wrapper", []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 42\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitCLI(t, root, "commit", "-am", "test: modify wrapper")
+	out, err := runDoctorCLI(t, "doctor", "--base", "main", "--json")
+	if err == nil || !strings.Contains(out, "outside the reviewed checkout") {
+		t.Fatalf("doctor = %s, %v", out, err)
+	}
+	out, err = runDoctorCLI(t, "plan", "--base", "main", "--preflight", "--json")
+	var plan reviewPlan
+	if err != nil || json.Unmarshal([]byte(out), &plan) != nil || plan.Ready || !containsSubstring(plan.BlockingIssues, "outside the reviewed checkout") {
+		t.Fatalf("plan = %s, %v", out, err)
+	}
+	if _, err := runDoctorCLI(t, "review", "--base", "main"); err == nil {
+		t.Fatal("review accepted a wrapper in the checkout")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed wrapper changed by reviewed branch")
 	}
 }

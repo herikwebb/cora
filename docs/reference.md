@@ -97,6 +97,11 @@ built-in defaults. It works outside a repository and requires no changes. Use
 `plan --preflight` checks the scheduled and conditional reviewers in the
 target's effective configuration. Plain `plan` never launches a provider CLI.
 
+Keep reviewer executables and auto-fix commands outside the reviewed checkout.
+CORA checks their paths before running them, including symlink targets.
+Relative command paths start at the directory where you launched CORA.
+Use a trusted external wrapper or an installed provider CLI.
+
 These checks run the configured executables in temporary directories. They
 inspect versions and local authentication, including Gemini's cached login
 and isolated configuration when enabled. Use `--allow-api-billing` to check

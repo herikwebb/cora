@@ -59,7 +59,7 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 	limited := fakeCodexCatalog(t, "0.181.0", strings.ReplaceAll(catalog, "ultra", "high"))
 	unknown := fakeCodexCatalog(t, "0.200.0", "invalid")
 	t.Setenv("PATH", filepath.Dir(old))
-	paths, err := codexCandidates("codex", []string{newer, unlisted, limited, unknown, old})
+	paths, err := codexCandidates("", "codex", []string{newer, unlisted, limited, unknown, old})
 	if err != nil || !slices.Equal(paths, []string{old, newer, unlisted, limited, unknown}) {
 		t.Fatalf("paths = %v, %v", paths, err)
 	}
@@ -88,10 +88,10 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 			t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
 		}
 	}
-	if _, err := codexCandidates("missing-wrapper", paths); err == nil {
+	if _, err := codexCandidates("", "missing-wrapper", paths); err == nil {
 		t.Fatal("missing custom command fell back to bundled Codex")
 	}
-	pinned, err := codexCandidates(old, paths)
+	pinned, err := codexCandidates("", old, paths)
 	if err != nil || !slices.Equal(pinned, []string{old}) {
 		t.Fatalf("explicit path must pin the executable, got %v, %v", pinned, err)
 	}
@@ -179,7 +179,7 @@ esac
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := checkCodex(ctx, path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
+	if _, err := checkCodex(ctx, "", path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ignored caller cancellation: %v", err)
 	}
 	for _, tt := range []struct{ login, want string }{

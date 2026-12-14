@@ -47,10 +47,12 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Personal diagnostics also work outside Git. Inside a checkout,
+			// exclude executables supplied by that checkout even without --base.
+			repo, discoverErr := gitx.Discover(ctx, opts.repo)
 			if input.Base == "" {
 				cfg, err = config.ApplyRepository(cfg, "", nil)
 			} else {
-				repo, discoverErr := gitx.Discover(ctx, opts.repo)
 				if discoverErr != nil {
 					return discoverErr
 				}
@@ -68,7 +70,7 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			}
 			// Include every enabled role, even security reviews that would
 			// normally be triggered by the changed paths.
-			report, err := runProviderChecks(ctx, cfg, plannedReviewers(cfg, true))
+			report, err := runProviderChecks(ctx, repo.Root, cfg, plannedReviewers(cfg, true))
 			if err != nil {
 				return err
 			}
@@ -96,7 +98,7 @@ func newDoctorCommand(opts *options) *cobra.Command {
 	return command
 }
 
-func runProviderChecks(ctx context.Context, cfg config.Config, reviewers []planReviewer) (doctorReport, error) {
+func runProviderChecks(ctx context.Context, repoRoot string, cfg config.Config, reviewers []planReviewer) (doctorReport, error) {
 	report := doctorReport{SchemaVersion: model.SchemaVersion, ConfigSources: cfg.LoadedFiles, AllowAPIBilling: cfg.AllowAPIBilling}
 	// Claude's conditional roles often share one model and effort. Probe
 	// each distinct configuration once, keeping the role names visible.
@@ -113,7 +115,7 @@ func runProviderChecks(ctx context.Context, cfg config.Config, reviewers []planR
 		}
 		index[k] = len(report.Checks)
 		reviewer := config.Reviewer{Command: role.Command, Model: role.Model, Effort: role.Effort, MaxTurns: role.MaxTurns}
-		status, err := provider.Preflight(ctx, role.Provider, reviewer, cfg.AllowAPIBilling)
+		status, err := provider.Preflight(ctx, repoRoot, role.Provider, reviewer, cfg.AllowAPIBilling)
 		if ctx.Err() != nil {
 			return doctorReport{}, ctx.Err()
 		}
