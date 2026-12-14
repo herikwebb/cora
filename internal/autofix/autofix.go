@@ -364,7 +364,7 @@ func (r Runner) run(parent context.Context, repo gitx.Repo, initial model.Target
 			loop.BaselineDiffHash = approved.Decision.DiffHash
 			loop.Usage = knownZeroUsage("approved baseline reused without provider execution")
 		} else {
-			_ = record.AppendEvent(loopRecord, map[string]any{"type": "auto_fix.baseline_rejected", "at": time.Now().UTC(), "run_id": approved.Run.ID, "reason": "review policy is not compatible"})
+			_ = record.AppendEvent(loopRecord, map[string]any{"type": "auto_fix.baseline_rejected", "at": time.Now().UTC(), "run_id": approved.Run.ID, "reason": "review policy or unresolved findings no longer match"})
 		}
 	}
 	if err := writeLoop(loopRecord, &loop); err != nil {
@@ -1153,6 +1153,25 @@ func approvedBaselineCompatible(ctx context.Context, repo gitx.Repo, baseline re
 	}
 	if !baselineReviewersMatchPolicy(baseline.Manifest.Reviewers, policy) || !baselineChecksMatchPolicy(baseline.Manifest.Checks, policy.Checks) {
 		return false, nil
+	}
+	// An exact patch can have later reviews, including a severity change
+	// under an existing ID. Reusing the old decision skips normal carry-over.
+	open, err := record.New(repo.CommonDir).UnresolvedFindings(baseline.Manifest.Target)
+	if err != nil {
+		return false, err
+	}
+	if len(open) != len(baseline.Decision.Findings) {
+		return false, nil
+	}
+	byID := make(map[string]model.ConsolidatedFinding, len(open))
+	for _, finding := range open {
+		byID[finding.ID] = finding
+	}
+	for _, prior := range baseline.Decision.Findings {
+		now, ok := byID[prior.ID]
+		if !ok || prior.Severity != now.Severity || prior.Claim != now.Claim || prior.File != now.File || prior.Line != now.Line {
+			return false, nil
+		}
 	}
 	changedPaths, err := repo.ChangedPaths(ctx, target)
 	if err != nil {

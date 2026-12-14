@@ -1222,3 +1222,36 @@ func TestReviewerOverridesOnlyInvalidateActiveReviewerBaselines(t *testing.T) {
 		})
 	}
 }
+
+func TestNewerFindingPreventsApprovalReuseWithDisabledReviewerOverride(t *testing.T) {
+	repo, initial := autoFixTestRepo(t)
+	agentPath := filepath.Join(t.TempDir(), "codex")
+	writeAgent(t, agentPath, true)
+	cfg := autoFixConfig(agentPath)
+	cfg.Reviewers.Claude.Enabled = false
+	cfg.MinimumApprovals = 1
+	cfg.AutoFix.Threshold = "major"
+	baseline := writeAutoFixApprovalBaseline(t, repo, initial, cfg)
+	cfg.Reviewers.Claude.Model = "unused-override"
+	newer, err := record.New(repo.CommonDir).Create(time.Now().UTC(), initial.HeadSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := approvedTestDecision(newer.ID, initial)
+	decision.State = model.StateChangesRequested
+	decision.Reviewers = map[string]string{"codex": "request_changes"}
+	decision.Findings = []model.ConsolidatedFinding{{
+		ID: "approved-minor", Severity: "major", File: "app.txt", Line: 2, Claim: "the marker should be clearer", Reviewers: []string{"codex"},
+	}}
+	if err := record.WriteJSON(filepath.Join(newer.Path, "decision.json"), decision); err != nil {
+		t.Fatal(err)
+	}
+	reviewer := &scriptedReviewer{t: t}
+	loop, err := (Runner{Reviewer: reviewer}).Run(context.Background(), repo, initial, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewer.targets) == 0 || reviewer.targets[0].DiffHash != initial.DiffHash || loop.BaselineRunID == baseline.ID || loop.Iterations[0].ReviewScope != "full" {
+		t.Fatalf("did not re-review the exact target with a newly blocking finding: baseline=%s calls=%d", loop.BaselineRunID, len(reviewer.targets))
+	}
+}
