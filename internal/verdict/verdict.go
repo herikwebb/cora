@@ -290,11 +290,8 @@ func applyCrossExaminations(findings []model.ConsolidatedFinding, examinations [
 			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
 			open = append(open, finding)
 		case "disproved":
-			// A disproved path cannot demonstrate a failure even if the
-			// examiner echoed the original labels.
-			if finding.Kind == model.KindDefect {
-				finding.Kind = model.KindUncertain
-			}
+			// A disproved claim cannot establish either classification.
+			finding.Kind = model.KindUncertain
 			finding.ChangeRelation = model.ChangeUncertain
 			rejected = append(rejected, finding)
 		default:
