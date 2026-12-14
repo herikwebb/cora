@@ -199,7 +199,10 @@ func (r Repo) workingTreePaths(ctx context.Context, base string, env []string) (
 	if err := update("restore", "--staged", "--source="+base, "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 		return nil, fmt.Errorf("restore unchanged entries in private index: %w", err)
 	}
-	if err := update("update-index", "--skip-worktree", "-z", "--stdin"); err != nil {
+	// Sparse checkout clears skip-worktree for files present on disk. Mark
+	// only the confirmed replacements unchanged so Git can still detect
+	// edits to other files materialized outside the sparse checkout.
+	if err := update("update-index", "--assume-unchanged", "-z", "--stdin"); err != nil {
 		return nil, fmt.Errorf("mark unchanged entries in private index: %w", err)
 	}
 	return kept, nil

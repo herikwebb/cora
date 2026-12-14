@@ -177,9 +177,15 @@ func (r Repo) createTemporaryWorkspace(ctx context.Context, headSHA string) (Wor
 // local clone. Query from the same directory Git would use for clone. Keep
 // empty entries (resets) and expand home paths before changing HOME.
 func (r Repo) isolatedClone(ctx context.Context, dir string, env []string, dest string, options ...string) error {
-	out, stderr, result := gitCapture(ctx, dir, nil, "config", "--show-scope", "--null", "--path", "--get-all", "safe.directory")
-	if result.Err != nil && result.ExitCode != 1 { // No configured value exits 1.
-		return fmt.Errorf("read Git ownership settings: %s", firstGitError(string(stderr), result.Err))
+	out, _, result := gitCapture(ctx, dir, nil, "config", "--show-scope", "--null", "--path", "--get-all", "safe.directory")
+	if result.Err != nil {
+		// Git may fail to expand an unrelated ~user entry. Discard even
+		// partial output in case it omitted a reset. Git will still enforce
+		// ownership without exceptions on the isolated clone.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		out = nil
 	}
 	var args []string
 	for len(out) > 0 {
@@ -415,6 +421,16 @@ func (r Repo) ResolveAutoFixTarget(ctx context.Context, baseRef, baseSHA, expect
 	}
 	if head != expectedHeadSHA {
 		return model.Target{}, errors.New("auto-fix agent changed HEAD or Git branch state")
+	}
+	// Auto-fix starts with a clean index and the agent may only change
+	// working files. A staged deletion with an identical untracked file
+	// can cancel out of the patch, so check the index independently.
+	staged, err := gitBytes(ctx, r.Root, "--no-optional-locks", "diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", head, "--")
+	if err != nil {
+		return model.Target{}, fmt.Errorf("check auto-fix index: %w", err)
+	}
+	if len(staged) != 0 {
+		return model.Target{}, errors.New("auto-fix stopped because the Git index differs from HEAD")
 	}
 	patch, err := r.workingTreeDiff(ctx, baseSHA)
 	if err != nil {
