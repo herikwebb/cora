@@ -213,7 +213,7 @@ esac
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := checkCodex(ctx, "", path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
+	if _, err := checkCodex(ctx, nil, path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ignored caller cancellation: %v", err)
 	}
 	for _, tt := range []struct{ login, want string }{
@@ -281,7 +281,7 @@ esac
 	old := cli("0.177.4", "ultra", ok)
 	bundle := cli("0.179.0", "ultra", "echo 'Not logged in' >&2; exit 1")
 	ambiguous := cli("0.178.2", "ultra", "echo 'Logged in using an API key'; echo 'Using CLI from ChatGPT.app' >&2")
-	loggedOut := cli("0.178.1", "ultra", "echo 'Unauthenticated'")
+	loggedOut := cli("0.178.1", "ultra", "echo 'Login failed' >&2")
 	billed := cli("0.178.0", "ultra", "echo 'Logged in using an API key - sk-masked...user' >&2")
 	incompatible := cli("0.180.0", "high", ok)
 	selection, err := selectCodex(t.Context(), []string{old, bundle, ambiguous, loggedOut, billed, incompatible}, dir, nil, "m", "ultra", false)
@@ -293,7 +293,7 @@ esac
 	if _, err := selection.authenticate(ctx, dir, nil, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("authentication ignored cancellation: %v", err)
 	}
-	if got, err := checkCodex(t.Context(), "", bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
+	if got, err := checkCodex(t.Context(), nil, bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
 		t.Fatalf("pinned CLI did not keep its own failure: %+v, %v", got, err)
 	}
 	for _, path := range []string{old, ambiguous, loggedOut, billed} {
@@ -410,5 +410,115 @@ esac
 	}
 	if _, err := os.Stat(slow + ".called"); err != nil {
 		t.Fatal("last catalog probe was never reached")
+	}
+}
+
+func TestCodexAPILoginRequiresPositiveStatus(t *testing.T) {
+	for _, test := range []struct {
+		stdout, stderr string
+		want           bool
+	}{
+		{"API key", "", true},
+		{"", "Logged in using an API key", true},
+		{"Using API key", "", true},
+		{"", "Login failed", false},
+		{"Unauthenticated", "", false},
+		{"", "", false},
+		{"Logged in: false", "", false},
+		{"Logged in using ChatGPT", "API key", false},
+		{"API key", "Login failed", false},
+	} {
+		if got := codexUsesAPIKey([]byte(test.stdout), []byte(test.stderr)); got != test.want {
+			t.Errorf("API login (%q, %q) = %t", test.stdout, test.stderr, got)
+		}
+	}
+}
+
+func TestCodexValidatesTheInterpreterSelectedByEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	source, workspace, external := t.TempDir(), t.TempDir(), t.TempDir()
+	marker := filepath.Join(external, "executed")
+	wrapper := filepath.Join(external, "wrapper")
+	script := `#!/usr/bin/env node
+case "$1" in
+  --version) echo wrapper ;;
+  login) echo "Logged in using ChatGPT" ;;
+  *) exit 7 ;;
+esac
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{source, workspace} {
+		bin := t.TempDir()
+		node := filepath.Join(root, "node")
+		if err := os.WriteFile(node, []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 2\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(node, filepath.Join(bin, "node")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		cfg := config.Reviewer{Command: wrapper}
+		result := (Codex{Config: cfg}).Review(t.Context(), Request{RepoRoot: source, WorkDir: workspace})
+		fix := RunCodexFix(t.Context(), config.AutoFix{Command: wrapper}, FixRequest{RepoRoot: root})
+		if !strings.Contains(result.Error, "outside the reviewed checkout") || !strings.Contains(fix.Error, "outside the reviewed checkout") {
+			t.Errorf("interpreter at %s: review=%+v fix=%+v", node, result, fix)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed a checkout interpreter")
+	}
+	// Directory entries excluded from the child PATH must also be ignored
+	// during validation, leaving the external interpreter available.
+	if err := os.WriteFile(filepath.Join(external, "node"), []byte("#!/bin/sh\nexec /bin/sh \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{source, workspace, external}, string(os.PathListSeparator)))
+	env := reviewerEnvironment(reviewerRoots{source, workspace}, false, "")
+	if got, err := checkCodex(t.Context(), reviewerRoots{source, workspace}, wrapper, workspace, env, "", "", false); err != nil || got.Auth != "chatgpt" {
+		t.Fatalf("trusted interpreter rejected: %+v, %v", got, err)
+	}
+}
+
+func TestCodexDeadlineIdentifiesInterruptedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	for _, phase := range []string{"first version", "next version", "fallback login"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			earlier := fakeCodexCatalog(t, "0.177.4", "invalid")
+			slow := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(slow, []byte("#!/bin/sh\necho \"$*\" > \"$0.called\"\nexec /bin/sleep 10\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			want := "--version"
+			var got CLIStatus
+			var err error
+			if phase == "fallback login" {
+				want = "login status"
+				selection := codexSelection{CLIStatus: CLIStatus{Tool: earlier}, alternatives: []CLIStatus{{Tool: slow}}}
+				got, err = selection.authenticate(ctx, dir, nil, false)
+			} else {
+				paths := []string{slow}
+				if phase == "next version" {
+					paths = []string{earlier, slow}
+				}
+				selection, lookupErr := selectCodex(ctx, paths, dir, nil, "m", "high", false)
+				got, err = selection.CLIStatus, lookupErr
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || got.Tool != slow {
+				t.Fatalf("deadline associated with wrong executable: %+v, %v", got, err)
+			}
+			if called, err := os.ReadFile(slow + ".called"); err != nil || strings.TrimSpace(string(called)) != want {
+				t.Fatalf("expected interrupted %q, got %q, %v", want, called, err)
+			}
+		})
 	}
 }
