@@ -189,3 +189,82 @@ esac
 		}
 	}
 }
+
+func TestSelectCodexReportsLastFailedExecutableAndCause(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	var paths []string
+	for _, code := range []string{"1", "3"} {
+		path := filepath.Join(t.TempDir(), "codex")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit "+code+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	got, err := selectCodex(t.Context(), paths, t.TempDir(), nil, "model", "high", false)
+	if err == nil || got.Tool != paths[1] || !strings.Contains(err.Error(), got.Tool) || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("inconsistent version error for %+v: %v", got, err)
+	}
+}
+
+func TestCodexAutomaticLoginTriesOnlyCompatibleAlternatives(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	cli := func(version, effort, login string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "codex")
+		script := `#!/bin/sh
+case "$*" in
+  --version) echo 'codex-cli ` + version + `' ;;
+  'debug models --bundled') echo '{"models":[{"slug":"m","supported_reasoning_levels":[{"effort":"` + effort + `"}]}]}' ;;
+  'login status') echo logged >> "$0.called"; ` + login + ` ;;
+  *) exit 3 ;;
+esac
+`
+		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	ok := "echo 'Logged in using ChatGPT'"
+	old := cli("0.177.4", "ultra", ok)
+	bundle := cli("0.179.0", "ultra", "echo 'Not logged in' >&2; exit 1")
+	billed := cli("0.178.0", "ultra", "echo 'Logged in using an API key'")
+	incompatible := cli("0.180.0", "high", ok)
+	selection, err := selectCodex(t.Context(), []string{old, bundle, billed, incompatible}, dir, nil, "m", "ultra", false)
+	if err != nil || selection.Tool != bundle {
+		t.Fatalf("selection = %+v, %v", selection, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := selection.authenticate(ctx, dir, nil, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("authentication ignored cancellation: %v", err)
+	}
+	if got, err := checkCodex(t.Context(), bundle, dir, nil, "m", "ultra", false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
+		t.Fatalf("pinned CLI did not keep its own failure: %+v, %v", got, err)
+	}
+	for _, path := range []string{old, billed} {
+		if _, err := os.Stat(path + ".called"); !os.IsNotExist(err) {
+			t.Fatalf("unexpected fallback to %s", path)
+		}
+	}
+	if got, err := selection.authenticate(t.Context(), dir, nil, true); err != nil || got.Tool != billed || got.Auth != "api-or-other" {
+		t.Fatalf("billing-enabled fallback = %+v, %v", got, err)
+	}
+	if got, err := selection.authenticate(t.Context(), dir, nil, false); err != nil || got.Tool != old || got.Auth != "chatgpt" || got.ToolVersion != "codex-cli 0.177.4" {
+		t.Fatalf("subscription fallback = %+v, %v", got, err)
+	}
+	selection, err = selectCodex(t.Context(), []string{incompatible, bundle, billed}, dir, nil, "m", "ultra", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := selection.authenticate(t.Context(), dir, nil, false); err == nil || got.Tool != bundle || !strings.Contains(err.Error(), "Not logged in") {
+		t.Fatalf("exhausted alternatives should keep the preferred CLI diagnostic: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(incompatible + ".called"); !os.IsNotExist(err) {
+		t.Fatal("tried incompatible CLI")
+	}
+}

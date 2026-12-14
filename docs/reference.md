@@ -65,7 +65,10 @@ command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
 A pinned wrapper that rejects or times out on `--version` must still pass the
 login check. Its version and model support stay unknown. If every automatically
 discovered CLI fails its version check, CORA reports the last failure.
-Review progress and `cora show` include the selected executable and version.
+If the preferred automatic choice fails the login or billing check, CORA
+tries the next CLI that confirms support for the same model and effort. Pinned
+commands stay exclusive. Review progress and `cora show` include the selected
+executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with
 `codex debug models --bundled`. A listed model with an incompatible effort

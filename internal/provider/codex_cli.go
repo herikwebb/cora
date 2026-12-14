@@ -125,11 +125,17 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 	return "unlisted"
 }
 
-func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string, pinned bool) (cliStatus, error) {
-	var selected cliStatus
+type codexSelection struct {
+	cliStatus
+	alternatives []cliStatus
+}
+
+func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string, pinned bool) (codexSelection, error) {
+	var selected, failed codexSelection
+	var compatible []cliStatus
 	var newest string
 	var versionErr error
-	rank := map[string]int{"supported": 3, "unknown": 2, "unlisted": 2, "unsupported": 1}
+	rank := map[string]int{"unknown": 2, "unlisted": 2, "unsupported": 1}
 	for _, path := range paths {
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, _, result := processx.Capture(versionCtx, path, dir, env, "--version")
@@ -141,8 +147,9 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 			// An explicitly selected wrapper may only support login and
 			// exec. Never skip its login check or ignore caller cancellation.
 			if pinned && (result.ExitCode > 0 || errors.Is(result.Err, context.DeadlineExceeded)) {
-				return cliStatus{Tool: path, ModelSupport: "unknown"}, nil
+				return codexSelection{cliStatus: cliStatus{Tool: path, ModelSupport: "unknown"}}, nil
 			}
+			failed.cliStatus = cliStatus{Tool: path, ModelSupport: "unknown"}
 			versionErr = fmt.Errorf("could not run Codex --version with %s: %w", path, result.Err)
 			continue
 		}
@@ -152,13 +159,25 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		if version != "" {
 			candidate.ModelSupport = codexModelSupport(ctx, path, dir, env, model, effort)
 		}
+		if candidate.ModelSupport == "supported" {
+			compatible = append(compatible, candidate)
+			continue
+		}
 		if rank[candidate.ModelSupport] > rank[selected.ModelSupport] ||
 			(rank[candidate.ModelSupport] == rank[selected.ModelSupport] && newest != "" && semver.Compare(version, newest) > 0) {
-			selected, newest = candidate, version
+			selected.cliStatus, newest = candidate, version
 		}
 	}
+	if len(compatible) > 0 {
+		// Keep PATH first for equal versions. Only confirmed matches are
+		// eligible as alternatives if the preferred CLI cannot authenticate.
+		slices.SortStableFunc(compatible, func(a, b cliStatus) int {
+			return semver.Compare(codexVersion(b.ToolVersion), codexVersion(a.ToolVersion))
+		})
+		return codexSelection{cliStatus: compatible[0], alternatives: compatible[1:]}, ctx.Err()
+	}
 	if selected.Tool == "" {
-		return cliStatus{Tool: paths[0], ModelSupport: "unknown"}, versionErr
+		return failed, versionErr
 	}
 	if selected.ModelSupport == "unsupported" {
 		return selected, fmt.Errorf("%s (%s) does not list effort %q for model %q; update Codex or select a supported effort", selected.Tool, selected.ToolVersion, effort, model)
@@ -175,10 +194,34 @@ func checkCodex(ctx context.Context, command, dir string, env []string, model, e
 	if err != nil {
 		return cliStatus{Tool: command, ModelSupport: "unknown"}, err
 	}
-	status, err := selectCodex(ctx, paths, dir, env, model, effort, command != "codex")
+	selection, err := selectCodex(ctx, paths, dir, env, model, effort, command != "codex")
 	if err != nil {
-		return status, err
+		return selection.cliStatus, err
 	}
+	return selection.authenticate(ctx, dir, env, allowAPIBilling)
+}
+
+func (s codexSelection) authenticate(ctx context.Context, dir string, env []string, allowAPIBilling bool) (cliStatus, error) {
+	primary, err := codexLogin(ctx, s.cliStatus, dir, env, allowAPIBilling)
+	if err == nil {
+		return primary, nil
+	}
+	for _, candidate := range s.alternatives {
+		if ctx.Err() != nil {
+			return primary, ctx.Err()
+		}
+		if status, loginErr := codexLogin(ctx, candidate, dir, env, allowAPIBilling); loginErr == nil {
+			return status, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return primary, ctx.Err()
+	}
+	// Report the preferred CLI and its own diagnostic together.
+	return primary, err
+}
+
+func codexLogin(ctx context.Context, status cliStatus, dir string, env []string, allowAPIBilling bool) (cliStatus, error) {
 	authCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	stdout, stderr, result := processx.Capture(authCtx, status.Tool, dir, env, "login", "status")
