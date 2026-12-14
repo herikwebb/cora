@@ -197,7 +197,7 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 
 // Login output can contain credentials or account identifiers. Retain only
 // known actionable phrases in diagnostics, never arbitrary stderr.
-var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not authenticated|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
+var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not signed in|not authenticated|logged out|signed out|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
 
 func checkCodex(ctx context.Context, repoRoot, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
 	paths, err := codexCandidates(repoRoot, command, codexFallbackPaths())
@@ -244,6 +244,11 @@ func codexLogin(ctx context.Context, status CLIStatus, dir string, env []string,
 	case codexUsesChatGPT(stdout, stderr):
 		status.Auth = "chatgpt"
 	case allowAPIBilling:
+		// Some wrappers return success even when their status reports a
+		// failed login. Opting in to API billing still requires credentials.
+		if codexLoginDiagnostic.Match(stdout) || codexLoginDiagnostic.Match(stderr) {
+			return status, errors.New("Codex authentication check failed. Check your login with codex login status")
+		}
 		status.Auth = "api-or-other"
 	default:
 		return status, errors.New("Codex is not authenticated with ChatGPT; refusing possible API billing")

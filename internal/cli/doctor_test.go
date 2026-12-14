@@ -159,6 +159,17 @@ enabled = false
 	if out, err := runDoctorCLI(t, "doctor", "--allow-api-billing"); err != nil || !strings.Contains(out, "Ready: true") || !strings.Contains(out, "api-or-other") || !strings.Contains(out, command) {
 		t.Fatalf("explicit billing policy = %q, %v", out, err)
 	}
+	for _, login := range []string{"echo 'Not logged in'", "echo 'API key'; echo 'Not logged in' >&2"} {
+		script := "#!/bin/sh\ncase $1 in --version) echo wrapper ;; login) " + login + " ;; *) exit 2 ;; esac\n"
+		if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, err = runDoctorCLI(t, "doctor", "--allow-api-billing", "--json")
+		var failed doctorReport
+		if err == nil || json.Unmarshal([]byte(out), &failed) != nil || failed.Ready || !containsSubstring(failed.BlockingIssues, "authentication check failed") || len(failed.Checks) != 1 || failed.Checks[0].Auth != "" {
+			t.Fatalf("negative login %q = %s, %v", login, out, err)
+		}
+	}
 }
 
 func TestPreflightIncludesConditionalRolesAndRedactsAuthFailures(t *testing.T) {
