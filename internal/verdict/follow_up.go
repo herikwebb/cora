@@ -1,6 +1,9 @@
 package verdict
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -15,7 +18,8 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 	}
 	report := &model.FollowUpReport{
 		RunID: prior.RunID, AcceptedDesigns: append([]model.DesignDecision{}, prior.AcceptedDesigns...),
-		Resolved: []model.FindingComparison{}, Unresolved: []model.FindingComparison{},
+		ReassessmentHash: FollowUpReassessmentHash(reviewers),
+		Resolved:         []model.FindingComparison{}, Unresolved: []model.FindingComparison{},
 		Unverified: []model.FindingComparison{}, New: []model.ConsolidatedFinding{},
 	}
 	links, matched := matchFollowUp(prior.Findings, current)
@@ -52,6 +56,24 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		}
 	}
 	return report
+}
+
+// FollowUpReassessmentHash binds every reusable recheck, including evidence
+// hidden by an accepted choice that another reviewer may reopen on retry.
+func FollowUpReassessmentHash(reviewers []model.ReviewerResult) string {
+	hash := sha256.New()
+	encoder := json.NewEncoder(hash)
+	for _, reviewer := range reviewers {
+		r := reviewer.Report
+		if isTargetedSecurityReviewer(reviewer) || reviewer.Status != "completed" || r == nil ||
+			!r.ContextComplete || r.Verdict == "abstain" || len(r.Reassessments) == 0 {
+			continue
+		}
+		// Strings and string-only reassessments always encode into a hash.
+		_ = encoder.Encode(reviewer.Reviewer)
+		_ = encoder.Encode(r.Reassessments)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // FollowUpAssessments derives the evidence recorded for a prior finding.

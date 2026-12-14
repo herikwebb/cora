@@ -38,10 +38,11 @@ type FindingComparison struct {
 }
 
 type FollowUpReport struct {
-	RunID           string                `json:"run_id"`
-	Resolved        []FindingComparison   `json:"resolved"`
-	Unresolved      []FindingComparison   `json:"unresolved"`
-	Unverified      []FindingComparison   `json:"unverified"`
-	New             []ConsolidatedFinding `json:"new"`
-	AcceptedDesigns []DesignDecision      `json:"accepted_designs"`
+	RunID            string                `json:"run_id"`
+	ReassessmentHash string                `json:"reassessments_sha256,omitempty"`
+	Resolved         []FindingComparison   `json:"resolved"`
+	Unresolved       []FindingComparison   `json:"unresolved"`
+	Unverified       []FindingComparison   `json:"unverified"`
+	New              []ConsolidatedFinding `json:"new"`
+	AcceptedDesigns  []DesignDecision      `json:"accepted_designs"`
 }

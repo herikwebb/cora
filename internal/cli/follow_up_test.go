@@ -14,6 +14,7 @@ import (
 
 	"github.com/herikwebb/cora/internal/model"
 	"github.com/herikwebb/cora/internal/record"
+	"github.com/herikwebb/cora/internal/verdict"
 )
 
 func TestFollowUpReviewsChangedCommitAndRetainsHistoryOnRetry(t *testing.T) {
@@ -110,7 +111,10 @@ cat > "$2" <<'REPORT'
 	}
 	commit("fixed")
 	report.Findings = nil
-	report.Reassessments = []model.Reassessment{{FindingID: original.Findings[0].ID, Status: "resolved", Evidence: "A default now covers empty input"}}
+	report.Reassessments = []model.Reassessment{
+		{FindingID: original.Findings[0].ID, Status: "resolved", Evidence: "A default now covers empty input"},
+		{FindingID: original.Findings[1].ID, Status: "resolved", Evidence: "Clients accept the new spelling"},
+	}
 	next, decision := invoke(t, report, "review", "--follow-up", "latest", "--accept-design", original.Findings[1].ID+"=Preserve the new format")
 	if next.ParentRunID != "" || next.Target.DiffHash == first.Target.DiffHash || next.FollowUp == nil || next.FollowUp.RunID != first.RunID || len(next.CarriedFindings) != 0 || next.Reviewers[0].ReusedFromRunID != "" {
 		t.Fatalf("not a fresh review: %#v", next)
@@ -154,6 +158,28 @@ cat > "$2" <<'REPORT'
 		}
 		if err := record.WriteJSON(path, next); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("selective retry reopens an accepted design", func(t *testing.T) {
+		lineage, err := store.ExactDiffReviewerLineage(retryRun, child.Target, child.RepositoryIdentity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A fresh reviewer reports the same issue, making the retained
+		// reviewer's previously hidden evidence visible in the comparison.
+		reopened := verdict.CompareFollowUp(child.FollowUp, original.Findings[1:], lineage.Reviewers)
+		accepted := &child.Reviewers[0].Report.Reassessments[1]
+		if len(reopened.Unresolved) != 1 || reopened.Unresolved[0].Assessments["codex"] != *accepted {
+			t.Fatalf("reopened design = %+v", reopened)
+		}
+		saved := accepted.Evidence
+		accepted.Evidence = "altered after review"
+		if err := record.WriteJSON(filepath.Join(retryRun.Path, "manifest.json"), child); err != nil {
+			t.Fatal(err)
+		}
+		accepted.Evidence = saved
+		if _, err := store.ExactDiffReviewerLineage(retryRun, child.Target, child.RepositoryIdentity); err == nil || !strings.Contains(err.Error(), "follow-up assessments") {
+			t.Fatalf("altered design evidence error = %v", err)
 		}
 	})
 	assessment := &child.Reviewers[0].Report.Reassessments[0]
