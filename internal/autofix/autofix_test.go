@@ -1157,3 +1157,29 @@ func gitCommand(t *testing.T, root string, args ...string) {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
 }
+
+func TestReviewerOverridesOnlyInvalidateActiveReviewerBaselines(t *testing.T) {
+	for _, name := range []string{"codex", "claude"} {
+		t.Run(name, func(t *testing.T) {
+			a := config.SnapshotReviewPolicy(config.Defaults())
+			b := a
+			left, right := &a.Codex, &b.Codex
+			if name == "claude" {
+				left, right = &a.Claude, &b.Claude
+			}
+			left.Enabled, right.Enabled = false, false
+			right.Model, right.Effort = "different", "low"
+			if !sameReviewPolicy(a, b) {
+				t.Fatal("overrides for a disabled reviewer invalidated the baseline")
+			}
+			right.Enabled = true
+			if sameReviewPolicy(a, b) {
+				t.Fatal("enabling a reviewer reused a baseline")
+			}
+			left.Enabled = true
+			if sameReviewPolicy(a, b) {
+				t.Fatal("enabled reviewer overrides reused a baseline")
+			}
+		})
+	}
+}
