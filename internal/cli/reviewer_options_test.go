@@ -96,7 +96,7 @@ cat >/dev/null
 echo '{"type":"turn.completed","usage":{"input_tokens":20,"cached_input_tokens":0,"output_tokens":10}}'
 printf '%s\n' "$@" > "$0.args"
 while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}' > "$2"
+echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"approved","findings":[],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}' > "$2"
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
