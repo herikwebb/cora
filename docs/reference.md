@@ -398,11 +398,20 @@ cora review --base origin/main --python .venv --allow-unsafe-checks
 Paths are absolute or relative to the repository root, including with `-C`.
 For a directory CORA uses `bin/python` on Unix or `Scripts/python.exe` on
 Windows. You can also point directly to an executable outside the checkout.
-The plan checks that the interpreter is executable and displays the full
-command without running it. Review runs `<interpreter> -m pytest` from the
-disposable clone. The host environment can be modified by the tests. CORA
-doesn't activate it in reviewer sessions, install packages, or copy the
-environment into the clone.
+The plan checks the path without running the interpreter. Use `plan --json`
+to see the full command, including the embedded pytest launcher.
+
+Review runs pytest in the disposable clone. With a selected interpreter,
+the launcher redirects editable import paths in the original checkout to
+the corresponding paths in the clone. If an import hook bypasses those
+paths and a module from the original checkout remains loaded after tests
+pass, the check fails. Use a dependency-only environment and configure
+pytest's `pythonpath` relative to the project (for example, `src`) in that
+case. This guard covers the pytest process. Tests that spawn interpreters
+must configure their own import paths.
+
+The tests can modify the host environment. CORA doesn't activate it in
+reviewer sessions, install packages, or copy it into the clone.
 
 The flag selects the built-in `python` profile and keeps configured checks
 and any other profiles you explicitly select. For a mixed project, add

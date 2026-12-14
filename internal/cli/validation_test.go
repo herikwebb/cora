@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -39,7 +40,7 @@ func TestPythonProfileConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{executable, "-m", "pytest"}
+	want := []string{executable, "-I", "-c", snapshotPytest, repo.Root}
 	if !slices.Equal(profiles, []string{"go", "python"}) || len(expanded.Checks) != 3 || !slices.Equal(expanded.Checks[2].Command, want) {
 		t.Fatalf("expanded profiles = %v, checks = %#v", profiles, expanded.Checks)
 	}
@@ -176,7 +177,7 @@ enabled = false
 	shim := filepath.Join(t.TempDir(), "interpreter")
 	if err := os.WriteFile(shim, []byte(`#!/bin/sh
 touch "$0.invoked"
-test "$*" = "-m pytest" && test -z "$PYTHONPATH" && test -f test_app.py && test ! -d "test venv"
+test "$1" = "-I" && test "$2" = "-c" && test -n "$4" && test -z "$PYTHONPATH" && test -f test_app.py && test ! -d "test venv"
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ test "$*" = "-m pytest" && test -z "$PYTHONPATH" && test -f test_app.py && test 
 	if err := json.Unmarshal(output.Bytes(), &plan); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{python, "-m", "pytest"}
+	want := []string{python, "-I", "-c", snapshotPytest, repo.Root}
 	if plan.Ready || !containsSubstring(plan.BlockingIssues, "--allow-unsafe-checks") || len(plan.Validation.Checks) != 1 || !slices.Equal(plan.Validation.Checks[0].Command, want) {
 		t.Fatalf("plan validation = %#v, issues = %v", plan.Validation, plan.BlockingIssues)
 	}
@@ -263,5 +264,53 @@ func TestPythonExecutableFollowsDirectoryBeforeParent(t *testing.T) {
 		if got, err := pythonExecutable(root, input); err != nil || got != want {
 			t.Errorf("pythonExecutable(%q) = %q, %v, want %q", input, got, err, want)
 		}
+	}
+}
+
+func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires python3")
+	}
+	source, snapshot := t.TempDir(), t.TempDir()
+	venv := filepath.Join(source, ".venv")
+	if out, err := exec.Command(python, "-m", "venv", "--without-pip", venv).CombinedOutput(); err != nil {
+		t.Fatalf("create test environment: %v: %s", err, out)
+	}
+	cfg, _, err := applyValidationProfiles(context.Background(), gitx.Repo{Root: source}, model.Target{}, config.Defaults(), nil, venv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := cfg.Checks[0].Command
+	output, err := exec.Command(command[0], "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := strings.TrimSpace(string(output))
+	writeCLIFile(t, filepath.Join(source, "src", "sample.py"), "value = 'original'\n")
+	writeCLIFile(t, filepath.Join(snapshot, "src", "sample.py"), "value = 'reviewed'\n")
+	writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "src")+"\n")
+	// Stand in for pytest so the real Python import machinery runs offline.
+	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import sample\n    print(sample.value)\n    return 0\n")
+	run := func() (string, error) {
+		cmd := exec.Command(command[0], command[1:]...)
+		cmd.Dir = snapshot
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	if got, err := run(); err != nil || got != "reviewed" {
+		t.Fatalf("editable check = %q, %v", got, err)
+	}
+	if err := os.Remove(filepath.Join(snapshot, "src", "sample.py")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run(); err == nil || !strings.Contains(got, "ModuleNotFoundError") {
+		t.Fatalf("deleted source fell back to original: %q, %v", got, err)
+	}
+	// An editable finder can bypass sys.path. Simulate that by importing
+	// the original module before the bootstrap gets control.
+	writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(source, "src")+"\nimport sample\n")
+	if got, err := run(); err == nil || !strings.Contains(got, "original checkout") {
+		t.Fatalf("checkout import accepted: %q, %v", got, err)
 	}
 }

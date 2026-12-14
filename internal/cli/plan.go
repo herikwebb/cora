@@ -632,9 +632,14 @@ func printReviewPlan(writer io.Writer, plan reviewPlan) {
 		if check.Profile != "" {
 			profile = " profile=" + strconv.Quote(check.Profile)
 		}
+		command := check.Command
+		if len(command) == 5 && command[3] == snapshotPytest {
+			// Keep the full embedded source in the JSON plan and policy only.
+			command = []string{command[0], "-I", "-c", "<snapshot pytest>", command[4]}
+		}
 		fmt.Fprintf(writer, "  check=%s%s timeout=%s env_allowlist=%s command=%s\n",
 			strconv.Quote(check.Name), profile, check.Timeout.Duration,
-			formatPlanArguments(check.EnvAllowlist), formatPlanArguments(check.Command))
+			formatPlanArguments(check.EnvAllowlist), formatPlanArguments(command))
 	}
 	for _, evidence := range plan.Validation.ImportedEvidence {
 		verifier, source, trust, summary := "unknown", "unknown", "unknown", "unknown"

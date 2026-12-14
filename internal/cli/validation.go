@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,9 @@ import (
 	"github.com/herikwebb/cora/internal/model"
 	"github.com/spf13/cobra"
 )
+
+//go:embed pytest.py
+var snapshotPytest string
 
 func addPythonFlag(command *cobra.Command, path *string) {
 	command.Flags().Func("python", "add pytest using a virtual environment or interpreter `path` relative to the repository root or absolute", func(value string) error {
@@ -40,13 +44,24 @@ func applyValidationProfiles(ctx context.Context, repo gitx.Repo, target model.T
 	if err != nil {
 		return config.Config{}, nil, err
 	}
-	if cfg.PythonInterpreter != "" && slices.Contains(profiles, "python") {
+	useInterpreter := cfg.PythonInterpreter != "" && slices.Contains(profiles, "python")
+	if useInterpreter {
 		cfg.PythonInterpreter, err = pythonExecutable(repo.Root, cfg.PythonInterpreter)
 		if err != nil {
 			return config.Config{}, nil, err
 		}
 	}
 	cfg, err = config.ApplyProfiles(cfg, profiles)
+	if err == nil && useInterpreter {
+		// ApplyProfiles rejects custom or shadowed python-test checks here.
+		// Keep the bootstrap and the source root in the saved command so
+		// retries use exactly the same import policy.
+		for i, check := range cfg.Checks {
+			if check.Name == "python-test" {
+				cfg.Checks[i].Command = []string{cfg.PythonInterpreter, "-I", "-c", snapshotPytest, repo.Root}
+			}
+		}
+	}
 	return cfg, profiles, err
 }
 
