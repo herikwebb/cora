@@ -170,6 +170,9 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		// Avoid invoking additional subcommands on unrecognized wrappers.
 		if version != "" {
 			candidate.ModelSupport = codexModelSupport(ctx, path, dir, env, model, effort)
+			if err := ctx.Err(); err != nil {
+				return codexSelection{cliStatus: candidate}, err
+			}
 		}
 		if candidate.ModelSupport == "supported" {
 			compatible = append(compatible, candidate)

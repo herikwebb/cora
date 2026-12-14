@@ -366,3 +366,27 @@ func TestCodexLoginRequiresAffirmativeSubscription(t *testing.T) {
 		t.Fatal("accepted conflicting channels")
 	}
 }
+
+func TestSelectCodexReturnsCallerDeadlineDuringLastCatalogProbe(t *testing.T) {
+	limited := fakeCodexCatalog(t, "0.181.0", `{"models":[{"slug":"m","supported_reasoning_levels":[{"effort":"low"}]}]}`)
+	slow := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+case "$*" in
+  --version) echo 'codex-cli 0.177.4' ;;
+  'debug models --bundled') echo started > "$0.called"; exec /bin/sleep 30 ;;
+  *) exit 3 ;;
+esac
+`
+	if err := os.WriteFile(slow, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := selectCodex(ctx, []string{limited, slow}, t.TempDir(), nil, "m", "high", false)
+	if !errors.Is(err, context.DeadlineExceeded) || got.Tool != slow {
+		t.Fatalf("catalog deadline hidden by an earlier mismatch: %+v, %v", got, err)
+	}
+	if _, err := os.Stat(slow + ".called"); err != nil {
+		t.Fatal("last catalog probe was never reached")
+	}
+}
