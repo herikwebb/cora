@@ -1,0 +1,98 @@
+name: Merge Go security patches
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].base.ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+      checks: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # This privileged workflow reads GitHub metadata only. Never run PR code here.
+      - name: Verify the signed security group and module changes
+        id: policy
+        shell: python
+        run: |
+          import json, os, re, subprocess, sys
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+
+          def require(ok, reason):
+              if not ok:
+                  print(f"Leaving for review: {reason}")
+                  sys.exit(0)
+
+          repo, sha = os.environ["GH_REPO"], os.environ["HEAD_SHA"]
+          pr = api("pulls/" + os.environ["PR"])
+          bot = "dependabot[bot]"
+          require(pr["state"] == "open" and not pr["draft"] and pr["base"]["ref"] == "main"
+                  and pr["user"]["login"] == bot and pr["head"]["repo"]["full_name"] == repo
+                  and pr["commits"] == 1 and pr["head"]["sha"] == sha, "unexpected PR or changed head")
+
+          head = api("commits/" + sha)
+          commit = head["commit"]
+          require((head["author"] or {}).get("login") == bot and commit["verification"]["verified"],
+                  "unverified Dependabot commit")
+          # Dependabot records one metadata entry per dependency in the signed commit.
+          metadata = commit["message"].rpartition("\n---\n")[2].partition("\n...\n")[0]
+          entries = re.split(r"(?m)^- dependency-name: ", metadata)[1:]
+          names = set()
+          for entry in entries:
+              name, *fields = entry.splitlines()
+              require("  dependency-group: go-security-patches" in fields, "outside security group")
+              # Indirect modules can omit update-type. Check all versions in the diff below.
+              for field in fields:
+                  if field.startswith("  update-type:"):
+                      require(field == "  update-type: version-update:semver-patch", "non-patch update")
+              names.add(name)
+          require(names, "missing Dependabot metadata")
+
+          files = {f["filename"]: f for f in head["files"]}
+          require("go.mod" in files and files.keys() <= {"go.mod", "go.sum"}
+                  and all(f["status"] == "modified" for f in files.values()), "unexpected files")
+          # Reject replacements, added modules, toolchain changes and non-patch transitive bumps.
+          mod = files["go.mod"]
+          changes = {"+": {}, "-": {}}
+          for line in mod.get("patch", "").splitlines():
+              if line[:1] not in changes:
+                  continue
+              match = re.fullmatch(r"([+-])\s*(?:require\s+)?(\S+) v(\d+\.\d+)\.(\d+)( // indirect)?", line)
+              require(match, "unexpected go.mod edit")
+              sign, name, series, patch, indirect = match.groups()
+              changes[sign][name, series, indirect] = int(patch)
+          old, new = changes["-"], changes["+"]
+          require(names == {k[0] for k in old} and old.keys() == new.keys()
+                  and len(old) * 2 == mod["changes"]
+                  and all(new[k] > old[k] for k in old), "not a patch-only go.mod diff")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("eligible=true", file=output)
+
+      - name: Merge only the tested commit after all required checks pass
+        if: steps.policy.outputs.eligible == 'true'
+        shell: bash
+        run: |
+          gh pr checks "$PR" --required --json state --jq 'length > 0 and all(.[]; .state == "SUCCESS")' | grep -qx true
+          gh pr merge "$PR" --squash --match-head-commit "$HEAD_SHA"
