@@ -783,8 +783,9 @@ func TestSchemaForClaudeOmitsDialectDeclaration(t *testing.T) {
 	}
 }
 
-func TestFreshReportsRequireNullableReassessments(t *testing.T) {
+func TestFreshReportsRequireSchemaFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report.json")
+	valid := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+geminiValidFinding+`]`, 1)
 	for _, tc := range []struct {
 		name     string
 		read     func(string) (model.ReviewReport, error)
@@ -796,17 +797,23 @@ func TestFreshReportsRequireNullableReassessments(t *testing.T) {
 		{"claude raw", readClaudeReport, "%s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, report := range []string{geminiValidReport, strings.Replace(geminiValidReport, `"reassessments":null,`, "", 1)} {
+			read := func(report string) (model.ReviewReport, error) {
+				t.Helper()
 				if err := os.WriteFile(path, []byte(fmt.Sprintf(tc.envelope, report)), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				got, err := tc.read(path)
-				if report == geminiValidReport {
-					if err != nil || got.Verdict != "approve" {
-						t.Fatalf("valid report: %+v, %v", got, err)
-					}
-				} else if err == nil || !strings.Contains(err.Error(), "reassessments") || got.Verdict != "" {
-					t.Fatalf("missing reassessments: %+v, %v", got, err)
+				return tc.read(path)
+			}
+			if got, err := read(valid); err != nil || got.Verdict != "approve" {
+				t.Fatalf("valid report: %+v, %v", got, err)
+			}
+			if got, err := read(strings.Replace(valid, `"reassessments":null,`, "", 1)); err == nil || !strings.Contains(err.Error(), "reassessments") || got.Verdict != "" {
+				t.Fatalf("missing reassessments: %+v, %v", got, err)
+			}
+			for _, replacement := range []string{"", `"change_relation":null,`, `"change_relation":"",`} {
+				report := strings.Replace(valid, `"change_relation":"uncertain",`, replacement, 1)
+				if got, err := read(report); err == nil || !strings.Contains(err.Error(), "change_relation") || got.Verdict != "" {
+					t.Fatalf("invalid change_relation %q: %+v, %v", replacement, got, err)
 				}
 			}
 		})
@@ -1012,6 +1019,7 @@ func TestReadClaudeErrorEnvelopeRetainsStructuredReport(t *testing.T) {
     "findings": [{
       "id": "leak",
       "severity": "minor",
+      "change_relation": "uncertain",
       "confidence": 0.9,
       "file": "app.go",
       "line": 12,

@@ -1655,6 +1655,11 @@ func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
 	if err := json.Unmarshal(contents, &report); err != nil {
 		return model.ReviewReport{}, err
 	}
+	for i, finding := range report.Findings {
+		if finding.ChangeRelation == "" {
+			return model.ReviewReport{}, fmt.Errorf("finding %d requires change_relation", i)
+		}
+	}
 	return report, nil
 }
 
