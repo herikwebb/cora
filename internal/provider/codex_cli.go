@@ -17,13 +17,6 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-type cliStatus struct {
-	Tool         string `json:"tool"`
-	ToolVersion  string `json:"tool_version,omitempty"`
-	Auth         string `json:"auth,omitempty"`
-	ModelSupport string `json:"model_support"`
-}
-
 func codexFallbackPaths() []string {
 	if runtime.GOOS != "darwin" {
 		return nil
@@ -136,13 +129,13 @@ func codexModelSupport(ctx context.Context, path, dir string, env []string, mode
 }
 
 type codexSelection struct {
-	cliStatus
-	alternatives []cliStatus
+	CLIStatus
+	alternatives []CLIStatus
 }
 
 func selectCodex(ctx context.Context, paths []string, dir string, env []string, model, effort string, pinned bool) (codexSelection, error) {
 	var selected, failed, newestUnknown codexSelection
-	var compatible []cliStatus
+	var compatible []CLIStatus
 	var newest string
 	var versionErr error
 	// A missing model must never mask an explicit incompatibility in
@@ -152,17 +145,17 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		versionCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, _, result := processx.Capture(versionCtx, path, dir, env, "--version")
 		cancel()
-		candidate := cliStatus{Tool: path, ModelSupport: "unknown"}
+		candidate := CLIStatus{Tool: path, ModelSupport: "unknown"}
 		if err := ctx.Err(); err != nil {
-			return codexSelection{cliStatus: candidate}, err
+			return codexSelection{CLIStatus: candidate}, err
 		}
 		if result.Err != nil {
 			// An explicitly selected wrapper may only support login and
 			// exec. Never skip its login check or ignore caller cancellation.
 			if pinned && (result.ExitCode > 0 || errors.Is(result.Err, context.DeadlineExceeded)) {
-				return codexSelection{cliStatus: candidate}, nil
+				return codexSelection{CLIStatus: candidate}, nil
 			}
-			failed.cliStatus = candidate
+			failed.CLIStatus = candidate
 			versionErr = fmt.Errorf("could not run Codex --version with %s: %w", path, result.Err)
 			continue
 		}
@@ -172,7 +165,7 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 		if version != "" {
 			candidate.ModelSupport = codexModelSupport(ctx, path, dir, env, model, effort)
 			if err := ctx.Err(); err != nil {
-				return codexSelection{cliStatus: candidate}, err
+				return codexSelection{CLIStatus: candidate}, err
 			}
 		}
 		if candidate.ModelSupport == "supported" {
@@ -180,20 +173,20 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 			continue
 		}
 		if candidate.ModelSupport == "unknown" && semver.Compare(version, codexVersion(newestUnknown.ToolVersion)) > 0 {
-			newestUnknown.cliStatus = candidate
+			newestUnknown.CLIStatus = candidate
 		}
 		if rank[candidate.ModelSupport] > rank[selected.ModelSupport] ||
 			(rank[candidate.ModelSupport] == rank[selected.ModelSupport] && newest != "" && semver.Compare(version, newest) > 0) {
-			selected.cliStatus, newest = candidate, version
+			selected.CLIStatus, newest = candidate, version
 		}
 	}
 	if len(compatible) > 0 {
 		// Keep PATH first for equal versions. Only confirmed matches are
 		// eligible as alternatives if the preferred CLI cannot authenticate.
-		slices.SortStableFunc(compatible, func(a, b cliStatus) int {
+		slices.SortStableFunc(compatible, func(a, b CLIStatus) int {
 			return semver.Compare(codexVersion(b.ToolVersion), codexVersion(a.ToolVersion))
 		})
-		return codexSelection{cliStatus: compatible[0], alternatives: compatible[1:]}, ctx.Err()
+		return codexSelection{CLIStatus: compatible[0], alternatives: compatible[1:]}, ctx.Err()
 	}
 	if selected.Tool == "" {
 		return failed, versionErr
@@ -213,20 +206,20 @@ func selectCodex(ctx context.Context, paths []string, dir string, env []string, 
 // known actionable phrases in diagnostics, never arbitrary stderr.
 var codexLoginDiagnostic = regexp.MustCompile(`(?i)\b(not logged in|not signed in|not authenticated|logged out|signed out|login required|authentication required|session expired|token expired|invalid credentials|failed to (read|load) credentials|permission denied|keychain (is )?locked)\b`)
 
-func checkCodex(ctx context.Context, repoRoot, command, dir string, env []string, model, effort string, allowAPIBilling bool) (cliStatus, error) {
-	paths, err := codexCandidates(reviewerRoots{repoRoot, dir}, command, codexFallbackPaths())
+func checkCodex(ctx context.Context, roots reviewerRoots, command, dir string, env []string, model, effort string, allowAPIBilling bool) (CLIStatus, error) {
+	paths, err := codexCandidates(roots, command, codexFallbackPaths())
 	if err != nil {
-		return cliStatus{Tool: command, ModelSupport: "unknown"}, err
+		return CLIStatus{Tool: command, ModelSupport: "unknown"}, err
 	}
 	selection, err := selectCodex(ctx, paths, dir, env, model, effort, command != "codex")
 	if err != nil {
-		return selection.cliStatus, err
+		return selection.CLIStatus, err
 	}
 	return selection.authenticate(ctx, dir, env, allowAPIBilling)
 }
 
-func (s codexSelection) authenticate(ctx context.Context, dir string, env []string, allowAPIBilling bool) (cliStatus, error) {
-	primary, err := codexLogin(ctx, s.cliStatus, dir, env, allowAPIBilling)
+func (s codexSelection) authenticate(ctx context.Context, dir string, env []string, allowAPIBilling bool) (CLIStatus, error) {
+	primary, err := codexLogin(ctx, s.CLIStatus, dir, env, allowAPIBilling)
 	if err == nil {
 		return primary, nil
 	}
@@ -268,7 +261,7 @@ func codexUsesAPIKey(stdout, stderr []byte) bool {
 	return confirmed
 }
 
-func codexLogin(ctx context.Context, status cliStatus, dir string, env []string, allowAPIBilling bool) (cliStatus, error) {
+func codexLogin(ctx context.Context, status CLIStatus, dir string, env []string, allowAPIBilling bool) (CLIStatus, error) {
 	authCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	stdout, stderr, result := processx.Capture(authCtx, status.Tool, dir, env, "login", "status")

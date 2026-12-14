@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -135,9 +134,10 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 		EscalationCause: c.EscalationCause,
 		FailureKind:     "provider_setup", Usage: codexSetupUsage(),
 	}
-	env := reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, request.AllowAPIBilling, request.RuntimeDir)
+	roots := reviewerRoots{request.RepoRoot, request.WorkDir}
+	env := reviewerEnvironment(roots, request.AllowAPIBilling, request.RuntimeDir)
 
-	status, err := checkCodex(parent, request.RepoRoot, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
+	status, err := checkCodex(parent, roots, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.Error = err.Error()
@@ -302,8 +302,9 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 		FailureKind: "provider_setup", Usage: codexSetupUsage(),
 		Model: cfg.Model, ModelSource: "configured", Effort: cfg.Effort,
 	}
-	env := reviewerEnvironment(reviewerRoots{request.RepoRoot}, request.AllowAPIBilling, "")
-	status, err := checkCodex(parent, request.RepoRoot, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
+	roots := reviewerRoots{request.RepoRoot}
+	env := reviewerEnvironment(roots, request.AllowAPIBilling, "")
+	status, err := checkCodex(parent, roots, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
 		result.Error = err.Error()
@@ -427,53 +428,17 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 		Model: c.Config.Model, ModelSource: "configured", Effort: c.Config.Effort,
 		EscalationCause: c.EscalationCause,
 	}
-	env := processx.ReviewerWorkspaceEnvironment(request.AllowAPIBilling, request.RuntimeDir)
+	roots := reviewerRoots{request.RepoRoot, request.WorkDir}
+	env := reviewerEnvironment(roots, request.AllowAPIBilling, request.RuntimeDir)
 
-	path, err := exec.LookPath(c.Config.Command)
+	status, err := checkClaude(parent, roots, c.Config, request.WorkDir, env, request.AllowAPIBilling)
+	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
-		result.Error = fmt.Sprintf("find Claude CLI: %v", err)
+		result.Error = err.Error()
 		result.Duration = model.NewDuration(time.Since(started))
 		return result
 	}
-	result.Tool = path
-	versionCtx, cancelVersion := context.WithTimeout(parent, 10*time.Second)
-	version, _, versionResult := processx.Capture(versionCtx, path, request.WorkDir, env, "--version")
-	cancelVersion()
-	result.ToolVersion = strings.TrimSpace(string(version))
-	if c.Config.Effort == "ultracode" && (versionResult.Err != nil || !supportsClaudeUltracode(result.ToolVersion)) {
-		result.Error = "Claude ultracode requires Claude Code >= 2.1.205; run claude update"
-		result.Duration = model.NewDuration(time.Since(started))
-		return result
-	}
-
-	authCtx, cancelAuth := context.WithTimeout(parent, 15*time.Second)
-	authOut, authErrOut, authResult := processx.Capture(authCtx, path, request.WorkDir, env, "auth", "status")
-	cancelAuth()
-	if authResult.Err != nil {
-		result.Error = "Claude authentication check failed: " + firstNonEmpty(string(authErrOut), authResult.Err.Error())
-		result.Duration = model.NewDuration(time.Since(started))
-		return result
-	}
-	var auth struct {
-		LoggedIn         bool   `json:"loggedIn"`
-		AuthMethod       string `json:"authMethod"`
-		APIProvider      string `json:"apiProvider"`
-		SubscriptionType string `json:"subscriptionType"`
-	}
-	if err := json.Unmarshal(authOut, &auth); err != nil {
-		result.Error = "parse Claude authentication status: " + err.Error()
-		result.Duration = model.NewDuration(time.Since(started))
-		return result
-	}
-	if auth.LoggedIn && auth.AuthMethod == "claude.ai" && strings.EqualFold(auth.APIProvider, "firstParty") && auth.SubscriptionType != "" {
-		result.Auth = "claude.ai:" + auth.SubscriptionType
-	} else if request.AllowAPIBilling && auth.LoggedIn {
-		result.Auth = "api-or-other"
-	} else {
-		result.Error = "Claude is not authenticated with a Claude.ai subscription; refusing possible API billing"
-		result.Duration = model.NewDuration(time.Since(started))
-		return result
-	}
+	path := status.Tool
 
 	compactSchema, err := schemaForClaude(request.Schema)
 	if err != nil {

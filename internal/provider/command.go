@@ -56,10 +56,20 @@ func (roots reviewerRoots) searchPath(path string) string {
 	return strings.Join(safe, string(os.PathListSeparator))
 }
 
+// CheckedHostCommand verifies a diagnostic tool against the caller's PATH,
+// before a provider-specific environment exists.
+func CheckedHostCommand(command string, roots ...string) (string, error) {
+	return resolveCommand(roots, command, os.Getenv("PATH"))
+}
+
+func absoluteCommand(roots reviewerRoots, command string) (string, error) {
+	return resolveCommand(roots, command, roots.searchPath(os.Getenv("PATH")))
+}
+
 // Resolve relative commands before switching to a private working directory.
 // Keep the original path components: cleaning link/../tool can select a
 // different executable from the one checked by LookPath.
-func absoluteCommand(roots reviewerRoots, command string) (string, error) {
+func resolveCommand(roots reviewerRoots, command, searchPath string) (string, error) {
 	path, err := exec.LookPath(command)
 	if err != nil {
 		return "", err
@@ -74,7 +84,7 @@ func absoluteCommand(roots reviewerRoots, command string) (string, error) {
 		}
 		path = cwd + string(filepath.Separator) + path
 	}
-	if err := roots.checkExecutable(path, roots.searchPath(os.Getenv("PATH"))); err != nil {
+	if err := roots.checkExecutable(path, searchPath); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -195,7 +205,7 @@ func checkReviewerLocation(repoRoot, path string) error {
 	if err != nil {
 		return fmt.Errorf("check repository root: %w", err)
 	}
-	inCheckout := fmt.Errorf("reviewer executable %q must be outside the reviewed checkout", path)
+	inCheckout := fmt.Errorf("path %q must be outside the reviewed checkout", path)
 	components := func(name string) []string {
 		return strings.FieldsFunc(name[len(filepath.VolumeName(name)):], func(r rune) bool {
 			return r == '/' || r == filepath.Separator

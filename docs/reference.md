@@ -93,6 +93,54 @@ sessions. Sandbox and configuration isolation remain the same. An explicit
 default Codex model keeps selection and API-equivalent pricing reproducible when
 CLI defaults change.
 
+### Provider checks
+
+```bash
+cora doctor
+cora doctor --base origin/main --json
+cora plan --base origin/main --preflight
+```
+
+`doctor` checks every enabled reviewer role in your personal settings and the
+built-in defaults. It works outside a repository and requires no changes.
+Inside a checkout, `doctor` first verifies that Git is installed outside the
+checkout and can identify its root. Use `--base` to also read settings from
+a specific trusted Git revision.
+`plan --preflight` checks the scheduled and conditional reviewers in the
+target's effective configuration. Plain `plan` never launches a provider CLI.
+
+Keep reviewer executables and auto-fix commands outside the reviewed checkout.
+When using `-C`, provider checks also exclude the checkout where you launched
+CORA, even if the target is a symlink outside Git.
+CORA checks each link in the executable path before running it. Provider
+processes also exclude relative directories and paths into the checkout
+from `PATH`. CORA verifies script interpreters too, including those selected by
+`/usr/bin/env`. Every interpreter that `env` can try on `PATH` must be external.
+Nested `env` invocations are rejected. Use a direct interpreter path or a
+single `env` command in wrappers.
+Relative command paths start at the directory where you launched CORA.
+Use a trusted external wrapper or an installed provider CLI.
+
+These checks run the configured executables in temporary directories. Keep
+`TMPDIR` outside the checkout, including when it points through a symlink.
+The checks inspect versions and local authentication, including Gemini's cached login
+and isolated configuration when enabled. Use `--allow-api-billing` to check
+the same authentication policy as a review with that option. Neither command
+sends a prompt, runs validation, acquires a provider slot, or creates a review.
+
+The report includes each CLI path, version, authentication method, and
+`model_support`. Codex reports `supported` for matching bundled model and effort
+settings. A known incompatibility reports `unsupported` and blocks readiness.
+An `unlisted` Codex model or `unknown` compatibility produces a warning. Claude
+and Gemini cannot confirm model access locally. CORA still checks the Claude
+ultracode and Gemini CLI version requirements. No local check guarantees
+account access or remaining quota.
+
+`doctor` exits with 10 on blocking failures. Like ordinary `plan`,
+`plan --preflight` exits successfully when it produces a plan. With `--json`,
+inspect `ready`, `blocking_issues`, and `warnings`. Individual results appear in
+`checks` for `doctor` and `preflight` for `plan`.
+
 ### Claude ultracode
 
 Set `reviewers.claude.effort = "ultracode"` to enable Claude Code's built-in

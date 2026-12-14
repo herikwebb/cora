@@ -290,7 +290,7 @@ func TestClaudeReviewUsesReservedTurnsInToolsDisabledFinalizer(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	directory := t.TempDir()
-	command := filepath.Join(directory, "claude")
+	command := filepath.Join(t.TempDir(), "claude")
 	script := `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "test"; exit 0; fi
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
