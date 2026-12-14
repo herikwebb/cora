@@ -101,6 +101,9 @@ and `~/Applications`. CORA prefers a CLI that lists the configured model and
 effort, then the newest version, including prerelease order. Equal versions and
 ties with an unrecognized version favor `PATH`. Use a full path or a custom
 command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
+Codex commands must be outside the checkout and disposable workspace,
+including any intermediate symlinks. Codex subprocesses omit relative
+directories and directories inside either tree from `PATH`.
 A pinned wrapper that rejects or times out on `--version` must still pass the
 login check. Its version and model support stay unknown. If every automatically
 discovered CLI fails its version check, CORA reports the last failure.
@@ -134,15 +137,18 @@ cora plan --base origin/main --preflight
 
 `doctor` checks every enabled reviewer role in your personal settings and the
 built-in defaults. It works outside a repository and requires no changes.
-Inside a checkout, Git must be able to identify its root before any reviewer
-runs. Use `--base` to also read settings from a specific trusted Git revision.
+Inside a checkout, `doctor` first verifies that Git is installed outside the
+checkout and can identify its root. Use `--base` to also read settings from
+a specific trusted Git revision.
 `plan --preflight` checks the scheduled and conditional reviewers in the
 target's effective configuration. Plain `plan` never launches a provider CLI.
 
 Keep reviewer executables and auto-fix commands outside the reviewed checkout.
 CORA checks each link in the executable path before running it. Provider
 processes also exclude relative directories and paths into the checkout
-from `PATH`, so wrappers can find an installed interpreter safely.
+from `PATH`. CORA verifies script interpreters too, including those selected by
+`/usr/bin/env`. Use a direct interpreter path or a simple `env` command when
+a wrapper uses options that cannot be verified locally.
 Relative command paths start at the directory where you launched CORA.
 Use a trusted external wrapper or an installed provider CLI.
 

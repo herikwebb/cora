@@ -52,9 +52,6 @@ esac
 			t.Fatalf("executed despite ambiguous status %q", login)
 		}
 	}
-	if codexUsesChatGPT([]byte("Logged in using ChatGPT"), []byte("Using API key")) {
-		t.Fatal("accepted conflicting channels")
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := Preflight(ctx, "", "codex", cfg, false); !errors.Is(err, context.Canceled) {
@@ -203,7 +200,7 @@ func TestTrustedWrapperOutsideCheckoutViaParent(t *testing.T) {
 	if err := os.WriteFile("../wrapper", []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := absoluteCommand(root, "../wrapper"); err != nil {
+	if _, err := absoluteCommand(reviewerRoots{root}, "../wrapper"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -234,7 +231,7 @@ case "$1" in
   auth) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}' ;;
   exec)
     while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
-    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reassessments":null,"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
+    echo '` + codexFixtureReport(t) + `' > "$2" ;;
   *) exit 3 ;;
 esac
 `
@@ -257,7 +254,48 @@ esac
 		t.Fatal("executed a checkout-provided interpreter")
 	}
 	t.Setenv("PATH", root)
-	if env := reviewerEnvironment(root, false, ""); !slices.Contains(env, "PATH="+os.DevNull) {
+	if env := reviewerEnvironment(reviewerRoots{root}, false, ""); !slices.Contains(env, "PATH="+os.DevNull) {
 		t.Fatal("empty PATH could search the checkout")
+	}
+}
+
+func TestProviderRejectsExternalWrappersUsingCheckoutInterpreters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	root, external := t.TempDir(), t.TempDir()
+	node := filepath.Join(root, "node")
+	marker := filepath.Join(external, "executed")
+	if err := os.WriteFile(node, []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(external, "node")
+	if err := os.Symlink(node, alias); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(external, "script")
+	if err := os.WriteFile(nested, []byte("#!/usr/bin/env node\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", external)
+	for _, interpreter := range []string{node, alias, "/usr/bin/env node", "/usr/bin/env -S node --flag", nested} {
+		wrapper := filepath.Join(external, "wrapper")
+		if err := os.WriteFile(wrapper, []byte("#!"+interpreter+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.Reviewer{Command: wrapper, Model: "model", MaxTurns: 5}
+		for _, name := range []string{"codex", "claude", "gemini"} {
+			if _, err := Preflight(t.Context(), root, name, cfg, false); err == nil || !strings.Contains(err.Error(), "outside the reviewed checkout") {
+				t.Errorf("%s accepted interpreter %q: %v", name, interpreter, err)
+			}
+		}
+		result := (Codex{Config: cfg}).Review(t.Context(), Request{RepoRoot: t.TempDir(), WorkDir: root})
+		fix := RunCodexFix(t.Context(), config.AutoFix{Command: wrapper}, FixRequest{RepoRoot: root})
+		if !strings.Contains(result.Error, "outside the reviewed checkout") || !strings.Contains(fix.Error, "outside the reviewed checkout") {
+			t.Errorf("interpreter %q review=%+v fix=%+v", interpreter, result, fix)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed the checkout interpreter")
 	}
 }

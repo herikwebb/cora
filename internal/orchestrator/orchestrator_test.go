@@ -59,6 +59,7 @@ type delayedAdapter struct {
 }
 
 type permissionLockingAdapter struct {
+	repoRoot    *string
 	runtimeDir  *string
 	recoveryDir *string
 	workspace   *string
@@ -70,6 +71,7 @@ func (a permissionLockingAdapter) Review(_ context.Context, request provider.Req
 	*a.runtimeDir = request.RuntimeDir
 	*a.recoveryDir = request.RecoveryDir
 	*a.workspace = request.WorkDir
+	*a.repoRoot = request.RepoRoot
 	for _, root := range []string{request.RuntimeDir, request.RecoveryDir, request.WorkDir} {
 		locked := filepath.Join(root, "locked")
 		if err := os.MkdirAll(locked, 0o700); err != nil {
@@ -780,6 +782,33 @@ func TestTargetedSecurityReviewFailsClosedWhenClaudeIsDisabled(t *testing.T) {
 	}
 }
 
+func TestCodexSetupFailureKeepsUsageCompleteAfterRetry(t *testing.T) {
+	cmd := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+case "$*" in
+  --version) echo "codex-cli 0.177.4" ;;
+  'debug models --bundled') echo '{"models":[{"slug":"m","supported_reasoning_levels":[{"effort":"low"}]}]}' ;;
+  *) exit 91 ;;
+esac
+`
+	if err := os.WriteFile(cmd, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Reviewer{Command: cmd, Model: "m", Effort: "high"}
+	blocked := (provider.Codex{Config: cfg}).Review(t.Context(), provider.Request{WorkDir: t.TempDir()})
+	if blocked.FailureKind != "provider_setup" || !strings.Contains(blocked.Error, "high") {
+		t.Fatalf("unexpected setup result: %+v", blocked)
+	}
+	known := model.Usage{Turns: 1, TurnsKnown: true, ThinkingTokens: 3, ThinkingTokensKnown: true, APIEquivalentCostUSD: 0.25, APIEquivalentCostKnown: true}
+	initial := summarizeNewUsage([]model.ReviewerResult{blocked, {Reviewer: "claude", Usage: known}})
+	retried := addUsage(initial, known)
+	for i, usage := range []model.Usage{initial, retried} {
+		if !usage.TurnsKnown || !usage.ThinkingTokensKnown || !usage.APIEquivalentCostKnown || usage.TurnsPartial || usage.ThinkingTokensPartial || usage.APIEquivalentCostPartial || usage.Turns != i+1 || usage.APIEquivalentCostUSD != float64(i+1)*0.25 {
+			t.Fatalf("usage after %d calls: %+v", i+1, usage)
+		}
+	}
+}
+
 func TestSummarizeNewUsagePreservesPartialProviderMetrics(t *testing.T) {
 	usage := summarizeNewUsage([]model.ReviewerResult{{
 		Reviewer: "claude", Usage: model.Usage{
@@ -1193,8 +1222,8 @@ func TestRunReviewerAdaptersCleansPermissionLockedReviewerResources(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	var runtimeDir, recoveryDir, workspace string
-	adapter := permissionLockingAdapter{runtimeDir: &runtimeDir, recoveryDir: &recoveryDir, workspace: &workspace}
+	var runtimeDir, recoveryDir, workspace, repoRoot string
+	adapter := permissionLockingAdapter{runtimeDir: &runtimeDir, recoveryDir: &recoveryDir, workspace: &workspace, repoRoot: &repoRoot}
 	cfg := config.Defaults()
 	execution := newExecutionBudget(context.Background(), time.Minute)
 	defer execution.Close()
@@ -1208,6 +1237,9 @@ func TestRunReviewerAdaptersCleansPermissionLockedReviewerResources(t *testing.T
 	}
 	if len(results) != 1 || results[0].Status != "completed" {
 		t.Fatalf("permission-locking reviewer result = %#v", results)
+	}
+	if repoRoot != repo.Root || workspace == repoRoot {
+		t.Fatalf("reviewer received source %q and workspace %q, want original checkout %q and a disposable clone", repoRoot, workspace, repo.Root)
 	}
 	for _, path := range []string{runtimeDir, recoveryDir, workspace} {
 		if path == "" {

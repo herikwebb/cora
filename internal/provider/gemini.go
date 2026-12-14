@@ -43,7 +43,7 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 		result.Error = "Gemini requires a model and positive max_turns; effort, finalization_turns, and max_budget_usd are unsupported"
 		return result
 	}
-	path, err := locateGemini(request.RepoRoot, g.Config.Command)
+	path, err := locateGemini(reviewerRoots{request.RepoRoot, request.WorkDir}, g.Config.Command)
 	if err != nil {
 		result.Error = err.Error()
 		return result
@@ -125,8 +125,8 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 	return result
 }
 
-func locateGemini(repoRoot, command string) (string, error) {
-	path, err := absoluteCommand(repoRoot, command)
+func locateGemini(roots reviewerRoots, command string) (string, error) {
+	path, err := absoluteCommand(roots, command)
 	if err != nil {
 		return "", fmt.Errorf("find Gemini CLI: %w", err)
 	}
@@ -294,7 +294,7 @@ func prepareGeminiSession(session string, cfg config.Reviewer, request Request) 
 	// Gemini state and disable provider environment discovery. API credentials
 	// for other reviewers never reach this process.
 	values := make(map[string]string)
-	for _, entry := range reviewerEnvironment(request.RepoRoot, false, session) {
+	for _, entry := range reviewerEnvironment(reviewerRoots{request.RepoRoot, request.WorkDir}, false, session) {
 		name, value, _ := strings.Cut(entry, "=")
 		if name != "CODEX_HOME" && name != "CLAUDE_CONFIG_DIR" {
 			values[name] = value
