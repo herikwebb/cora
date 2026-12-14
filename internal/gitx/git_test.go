@@ -2,11 +2,14 @@ package gitx
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveTargetsAndVerifyFingerprint(t *testing.T) {
@@ -104,6 +107,84 @@ func TestResolveTargetsAndVerifyFingerprint(t *testing.T) {
 	valid, err = repo.VerifyTarget(ctx, worktree)
 	if err != nil || valid {
 		t.Fatalf("changed worktree should invalidate fingerprint: %v, %v", valid, err)
+	}
+}
+
+func TestUncommittedPrivateIndexPreservesRacyTimestamp(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	gitTest(t, root, "config", "core.trustctime", "false")
+	gitTest(t, root, "config", "core.checkStat", "minimal")
+	app := filepath.Join(root, "app.txt")
+	// Simulate an edit within the filesystem timestamp granularity. Git
+	// checks file contents when the cached stat and index times coincide.
+	stamp := time.Unix(1700000000, 0)
+	setTime := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGitFile(t, app, "staged\n")
+	setTime(app)
+	gitTest(t, root, "add", "app.txt")
+	writeGitFile(t, app, "edited\n")
+	setTime(app)
+	setTime(filepath.Join(root, ".git", "index"))
+
+	repo, err := Discover(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := repo.ResolveTarget(ctx, TargetOptions{Uncommitted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := repo.ReviewDiff(ctx, target)
+	want := gitTestOutput(t, root, "--no-optional-locks", "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
+	if err != nil || !strings.Contains(string(patch), "+edited\n") || strings.TrimSpace(string(patch)) != want {
+		t.Fatalf("working-tree patch = %s, %v; want %s", patch, err, want)
+	}
+}
+
+func TestUncommittedPatchChecksumAndIndexDrift(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo, err := Discover(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "app.txt")
+	writeGitFile(t, file, "first staged version\n")
+	gitTest(t, root, "add", "app.txt")
+	writeGitFile(t, file, "unstaged\n")
+	writeGitFile(t, filepath.Join(root, "new file.bin"), "\x00\x01\xff")
+	opts := TargetOptions{Uncommitted: true}
+	target, err := repo.ResolveTarget(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff, err := repo.ReviewDiff(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256(diff)); target.DiffHash != want {
+		t.Fatalf("diff_hash = %s, want target.diff SHA-256 %s", target.DiffHash, want)
+	}
+	if ok, err := repo.VerifyTarget(ctx, target); err != nil || !ok {
+		t.Fatalf("unchanged target = %v, %v", ok, err)
+	}
+
+	// Same patch, same porcelain status codes, different staged blob.
+	writeGitFile(t, file, "second staged version\n")
+	gitTest(t, root, "add", "app.txt")
+	writeGitFile(t, file, "unstaged\n")
+	next, err := repo.ResolveTarget(ctx, opts)
+	if err != nil || next.DiffHash != target.DiffHash {
+		t.Fatalf("same patch = %#v, %v", next, err)
+	}
+	if ok, err := repo.VerifyTarget(ctx, target); err != nil || ok {
+		t.Fatalf("index drift = %v, %v", ok, err)
 	}
 }
 

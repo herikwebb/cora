@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	pathpkg "path"
@@ -350,19 +351,20 @@ func (r Repo) resolveUncommitted(ctx context.Context, dirty bool) (model.Target,
 	if err != nil {
 		return model.Target{}, err
 	}
-	hash, err := r.worktreeHash(ctx)
+	hash, fingerprint, err := r.uncommittedHashes(ctx, head)
 	if err != nil {
 		return model.Target{}, err
 	}
 	return model.Target{
-		Mode:        "uncommitted",
-		BaseRef:     "HEAD",
-		HeadRef:     "working-tree",
-		BaseSHA:     head,
-		HeadSHA:     head,
-		DiffHash:    hash,
-		Dirty:       true,
-		Finalizable: false,
+		Mode:                "uncommitted",
+		BaseRef:             "HEAD",
+		HeadRef:             "working-tree",
+		BaseSHA:             head,
+		HeadSHA:             head,
+		DiffHash:            hash,
+		WorktreeFingerprint: fingerprint,
+		Dirty:               true,
+		Finalizable:         false,
 	}, nil
 }
 
@@ -488,8 +490,12 @@ func (r Repo) IsDirty(ctx context.Context) (bool, error) {
 
 func (r Repo) VerifyTarget(ctx context.Context, target model.Target) (bool, error) {
 	if target.Mode == "uncommitted" {
-		current, err := r.worktreeHash(ctx)
-		return current == target.DiffHash, err
+		head, err := r.ResolveRevision(ctx, "HEAD")
+		if err != nil || head != target.HeadSHA || head != target.BaseSHA {
+			return false, err
+		}
+		hash, fingerprint, err := r.uncommittedHashes(ctx, head)
+		return err == nil && hash == target.DiffHash && fingerprint == target.WorktreeFingerprint, err
 	}
 	if target.Mode == "working-tree" {
 		current, err := r.ResolveAutoFixTarget(ctx, target.BaseRef, target.BaseSHA, target.HeadSHA)
@@ -519,7 +525,11 @@ func (r Repo) workingTreeDiff(ctx context.Context, baseSHA string) (diff []byte,
 		return nil, err
 	}
 	defer func() { returnErr = errors.Join(returnErr, cleanup()) }()
-	diff, err = gitBytesEnv(ctx, r.Root, environment, "diff", "--binary", "--no-ext-diff", "--no-textconv", baseSHA)
+	return r.renderWorkingTreeDiff(ctx, baseSHA, environment)
+}
+
+func (r Repo) renderWorkingTreeDiff(ctx context.Context, baseSHA string, environment []string) ([]byte, error) {
+	diff, err := gitBytesEnv(ctx, r.Root, environment, "diff", "--binary", "--no-ext-diff", "--no-textconv", baseSHA)
 	if err != nil {
 		return nil, fmt.Errorf("render working tree diff: %w", err)
 	}
@@ -641,43 +651,28 @@ func (r Repo) diffHash(ctx context.Context, base, head string) (string, bool, er
 	return hex.EncodeToString(sum[:]), len(diff) == 0, nil
 }
 
-func (r Repo) worktreeHash(ctx context.Context) (hash string, returnErr error) {
+// Use the same private index for the patch and its staging metadata. Porcelain
+// v2 includes the staged blob IDs, so even a change confined to the index can
+// invalidate a retry without changing the checksum of the reviewed patch.
+func (r Repo) uncommittedHashes(ctx context.Context, head string) (hash, fingerprint string, returnErr error) {
 	environment, cleanup, err := r.readOnlyIndexEnvironment(ctx)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer func() { returnErr = errors.Join(returnErr, cleanup()) }()
-	tracked, err := gitBytesEnv(ctx, r.Root, environment, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
+	patch, err := r.renderWorkingTreeDiff(ctx, head, environment)
 	if err != nil {
-		return "", fmt.Errorf("calculate working tree diff: %w", err)
+		return "", "", err
 	}
-	status, err := gitBytesEnv(ctx, r.Root, environment, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	status, err := gitBytesEnv(ctx, r.Root, environment, "status", "--porcelain=v2", "-z", "--untracked-files=all")
 	if err != nil {
-		return "", fmt.Errorf("calculate working tree status: %w", err)
+		return "", "", fmt.Errorf("calculate working tree status: %w", err)
 	}
-	untrackedRaw, err := gitBytesEnv(ctx, r.Root, environment, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return "", fmt.Errorf("list untracked files: %w", err)
-	}
-	untracked := splitNUL(untrackedRaw)
-	sort.Strings(untracked)
-
+	sum := sha256.Sum256(patch)
 	hasher := sha256.New()
-	_, _ = hasher.Write(tracked)
+	_, _ = hasher.Write(sum[:])
 	_, _ = hasher.Write(status)
-	for _, name := range untracked {
-		if strings.ContainsRune(name, '\x00') {
-			continue
-		}
-		contents, err := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(name)))
-		if err != nil {
-			return "", fmt.Errorf("hash untracked file %s: %w", name, err)
-		}
-		_, _ = hasher.Write([]byte(name))
-		_, _ = hasher.Write([]byte{0})
-		_, _ = hasher.Write(contents)
-	}
-	return hex.EncodeToString(hasher.Sum(nil)), nil
+	return hex.EncodeToString(sum[:]), hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func splitNUL(data []byte) []string {
@@ -704,7 +699,16 @@ func (r Repo) readOnlyIndexEnvironment(ctx context.Context) ([]string, func() er
 		indexName = filepath.Join(r.Root, indexName)
 	}
 	indexName = filepath.Clean(indexName)
-	indexContents, err := os.ReadFile(indexName)
+	index, err := os.Open(indexName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open Git index: %w", err)
+	}
+	defer index.Close()
+	info, err := index.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stat Git index: %w", err)
+	}
+	indexContents, err := io.ReadAll(index)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read Git index: %w", err)
 	}
@@ -726,6 +730,12 @@ func (r Repo) readOnlyIndexEnvironment(ctx context.Context) ([]string, func() er
 	temporaryIndex := filepath.Join(temporaryDirectory, "index")
 	if err := os.WriteFile(temporaryIndex, indexContents, 0o600); err != nil {
 		return fail(fmt.Errorf("copy Git index: %w", err))
+	}
+	// Git uses the index timestamp to decide when same-sized worktree files
+	// need a content check. A fresh timestamp can substitute a staged blob
+	// ID in the patch header even when the hunk shows the unstaged edit.
+	if err := os.Chtimes(temporaryIndex, info.ModTime(), info.ModTime()); err != nil {
+		return fail(fmt.Errorf("preserve Git index timestamp: %w", err))
 	}
 	// A split index references sharedindex.* alongside the primary index. Copy
 	// those immutable companions as well so repositories using split-index mode
