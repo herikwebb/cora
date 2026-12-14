@@ -19,6 +19,13 @@ CORA review writing rules:
   `Severity: Medium` for minor, and `Severity: Low` for note. These labels describe the
   severity of a finding, not model effort, confidence, or the review verdict.
   They do not change which findings block approval.
+- For every finding, compare the same input or action at the base SHA and in
+  the reviewed snapshot. Cite both behaviors in the evidence. Set
+  `change_relation` to `regression` if this patch introduces a failure, makes it
+  reachable, or worsens it. Use `pre_existing` if the same problem already
+  occurs independently of the patch. Use `uncertain` if the comparison is
+  inconclusive or base sources are unavailable. A changed line or the absence
+  of an earlier report alone cannot establish a regression.
 
 Apply these rules to newly written summaries, finding titles, evidence, suggested
 fixes, explanations of how a problem occurs, and remaining risks. Keep the

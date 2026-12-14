@@ -360,6 +360,11 @@ func TestRunnerWithSubscriptionBackedCLIAdapters(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "must-not-reach-reviewer")
 
 	cfg := config.Defaults()
+	const customPrompt = "Check compatibility with earlier clients."
+	cfg.PromptFile = filepath.Join(binDir, "review.md")
+	if err := os.WriteFile(cfg.PromptFile, []byte(customPrompt), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Reviewers.Codex.Command = codexPath
 	cfg.Reviewers.Claude.Command = claudePath
 	cfg.ReviewerTimeout.Duration = 5 * time.Second
@@ -438,6 +443,18 @@ func TestRunnerWithSubscriptionBackedCLIAdapters(t *testing.T) {
 	wantPolicy := reviewerSecurityPolicy + "\n\n" + coraassets.ReviewWritingRules + "\n"
 	if string(policyContents) != wantPolicy || manifest.PolicyHash != hashBytes(policyContents) {
 		t.Fatalf("recorded policy does not include the shared writing rules with a matching hash")
+	}
+	promptContents, err := os.ReadFile(filepath.Join(latest.Path, "prompt.md"))
+	if err != nil || !bytes.Contains(promptContents, []byte(customPrompt)) || manifest.PromptHash != hashBytes(promptContents) {
+		t.Fatalf("custom prompt or its recorded hash differs: %v", err)
+	}
+	for _, rule := range []string{
+		"change_relation", "regression", "pre_existing", "uncertain", "worsens it",
+		"independently of the patch", "cannot establish a regression",
+	} {
+		if !bytes.Contains(policyContents, []byte(rule)) {
+			t.Errorf("shared reviewer policy for custom prompt is missing %q", rule)
+		}
 	}
 	wantReviewPolicy := config.SnapshotReviewPolicy(cfg)
 	if manifest.ReviewPolicy == nil || !reflect.DeepEqual(*manifest.ReviewPolicy, wantReviewPolicy) {
