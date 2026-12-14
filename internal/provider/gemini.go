@@ -294,7 +294,7 @@ func prepareGeminiSession(session string, cfg config.Reviewer, request Request) 
 	// Gemini state and disable provider environment discovery. API credentials
 	// for other reviewers never reach this process.
 	values := make(map[string]string)
-	for _, entry := range processx.ReviewerWorkspaceEnvironment(false, session) {
+	for _, entry := range reviewerEnvironment(request.RepoRoot, false, session) {
 		name, value, _ := strings.Cut(entry, "=")
 		if name != "CODEX_HOME" && name != "CLAUDE_CONFIG_DIR" {
 			values[name] = value

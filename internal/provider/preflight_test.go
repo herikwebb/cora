@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,8 +150,26 @@ func TestProviderExecutablesMustBeOutsideCheckout(t *testing.T) {
 	if err := os.Symlink(outside, insideLink); err != nil {
 		t.Fatal(err)
 	}
+	// The entry point and final target are both trusted. The branch
+	// still controls an intermediate file or directory link.
+	chain := filepath.Join(external, "chain")
+	if err := os.Symlink(insideLink, chain); err != nil {
+		t.Fatal(err)
+	}
+	insideDir := filepath.Join(root, "bin")
+	if err := os.Symlink(external, insideDir); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(external, "alias")
+	relative, err := filepath.Rel(external, insideDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relative, alias); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", root)
-	for _, command := range []string{wrapper, link, insideLink, "reviewer"} {
+	for _, command := range []string{wrapper, link, insideLink, "reviewer", chain, filepath.Join(alias, "external")} {
 		cfg := config.Reviewer{Command: command, Model: "model", MaxTurns: 5}
 		request := Request{RepoRoot: root, WorkDir: t.TempDir(), RunDir: t.TempDir(), Timeout: time.Second}
 		for _, adapter := range []Adapter{Codex{Config: cfg}, Claude{Config: cfg}, Gemini{Config: cfg}} {
@@ -168,5 +187,77 @@ func TestProviderExecutablesMustBeOutsideCheckout(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("ran the checkout's executable")
+	}
+}
+
+func TestTrustedWrapperOutsideCheckoutViaParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	parent := t.TempDir()
+	root := filepath.Join(parent, "checkout")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	if err := os.WriteFile("../wrapper", []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := absoluteCommand(root, "../wrapper"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProvidersExcludeCheckoutInterpretersFromPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture and symlinks")
+	}
+	geminiTestAuth(t)
+	root, external := t.TempDir(), t.TempDir()
+	marker := filepath.Join(root, "node.ran")
+	if err := os.WriteFile(filepath.Join(root, "node"), []byte("#!/bin/sh\necho ran > '"+marker+"'\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(external, "node"), []byte("#!/bin/sh\nexec /bin/sh \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(external, "project")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{".", "", root, alias, external}, string(os.PathListSeparator)))
+	wrapper := filepath.Join(external, "wrapper")
+	script := `#!/usr/bin/env node
+case "$1" in
+  --version) echo '0.46.0' ;;
+  login) echo 'Logged in using ChatGPT' ;;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}' ;;
+  exec)
+    while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
+    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reassessments":null,"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
+  *) exit 3 ;;
+esac
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	cfg.Reviewers.Codex.Command, cfg.AutoFix.Command = wrapper, wrapper
+	for _, name := range []string{"codex", "claude", "gemini"} {
+		if status, err := Preflight(t.Context(), root, name, config.Reviewer{Command: wrapper}, false); err != nil || status.ToolVersion != "0.46.0" {
+			t.Errorf("%s preflight used the wrong interpreter: %+v, %v", name, status, err)
+		}
+	}
+	result := (Codex{Config: cfg.Reviewers.Codex}).Review(t.Context(), Request{RepoRoot: root, WorkDir: t.TempDir(), RunDir: t.TempDir(), Timeout: 5 * time.Second})
+	fix := RunCodexFix(t.Context(), cfg.AutoFix, FixRequest{RepoRoot: root, RecordDir: t.TempDir(), Timeout: 5 * time.Second})
+	if result.Status != "completed" || fix.Status != "completed" {
+		t.Errorf("trusted interpreter failed: review=%+v, fix=%+v", result, fix)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("executed a checkout-provided interpreter")
+	}
+	t.Setenv("PATH", root)
+	if env := reviewerEnvironment(root, false, ""); !slices.Contains(env, "PATH="+os.DevNull) {
+		t.Fatal("empty PATH could search the checkout")
 	}
 }

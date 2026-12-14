@@ -104,14 +104,18 @@ command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
 A pinned wrapper that rejects or times out on `--version` must still pass the
 login check. Its version and model support stay unknown. If every automatically
 discovered CLI fails its version check, CORA reports the last failure.
-Review progress and `cora show` include the selected executable and version.
+If the preferred automatic choice fails the login or billing check, CORA
+tries the next CLI that confirms support for the same model and effort. Pinned
+commands stay exclusive. Review progress and `cora show` include the selected
+executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with
 `codex debug models --bundled`. A listed model with an incompatible effort
 stops that reviewer before a model request unless a newer CLI has an
 unreadable catalog. In that case CORA uses the newer CLI with compatibility
-marked unknown. Unlisted models and unavailable catalogs remain unverified because account access and custom API models can
-differ from the bundled catalog.
+marked unknown. Unlisted models and unavailable catalogs remain unverified
+because account access and custom API models can differ from the bundled
+catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 Codex also accepts `none`, `minimal`, and `ultra`. Ultra runs keep their session
@@ -129,13 +133,16 @@ cora plan --base origin/main --preflight
 ```
 
 `doctor` checks every enabled reviewer role in your personal settings and the
-built-in defaults. It works outside a repository and requires no changes. Use
-`--base` to also read settings from a specific trusted Git revision.
+built-in defaults. It works outside a repository and requires no changes.
+Inside a checkout, Git must be able to identify its root before any reviewer
+runs. Use `--base` to also read settings from a specific trusted Git revision.
 `plan --preflight` checks the scheduled and conditional reviewers in the
 target's effective configuration. Plain `plan` never launches a provider CLI.
 
 Keep reviewer executables and auto-fix commands outside the reviewed checkout.
-CORA checks their paths before running them, including symlink targets.
+CORA checks each link in the executable path before running it. Provider
+processes also exclude relative directories and paths into the checkout
+from `PATH`, so wrappers can find an installed interpreter safely.
 Relative command paths start at the directory where you launched CORA.
 Use a trusted external wrapper or an installed provider CLI.
 

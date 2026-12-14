@@ -38,6 +38,28 @@ func TestFormatQueueWaitReportsCapacityHolderAfterEstimate(t *testing.T) {
 	}
 }
 
+func TestRunAgentDoesNotInferQuotaFromCLIPath(t *testing.T) {
+	t.Setenv("CORA_PROVIDER_QUEUE_DIR", t.TempDir())
+	path := filepath.Join(t.TempDir(), "codex-quota")
+	script := `#!/bin/sh
+case "$*" in
+  --version) echo "codex-cli 0.177.4" ;;
+  'debug models --bundled') echo '{"models":[{"slug":"gpt-5.6-sol","supported_reasoning_levels":[{"effort":"high"}]}]}' ;;
+  *) exit 91 ;;
+esac
+`
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := autoFixConfig(path)
+	cfg.AutoFix.Effort = "ultra"
+	run := record.Run{ID: "loop", Path: t.TempDir()}
+	attempt := (Runner{}).runAgent(t.Context(), gitx.Repo{Root: t.TempDir()}, run, t.TempDir(), "prompt", model.Target{DiffHash: "before"}, cfg)
+	if attempt.Status != "incomplete" || !strings.Contains(attempt.Error, "ultra") || attempt.Retryable || attempt.FailureKind != "provider_setup" || attempt.RetryAt != nil {
+		t.Fatalf("local effort mismatch was mistaken for quota: %+v", attempt)
+	}
+}
+
 func TestRunAgentPreservesTypedQuotaRetryAt(t *testing.T) {
 	t.Setenv("CORA_PROVIDER_QUEUE_DIR", t.TempDir())
 	retryAt := time.Now().UTC().Add(time.Hour).Round(time.Second)
