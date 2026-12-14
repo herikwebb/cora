@@ -931,7 +931,7 @@ func quotaNotBefore(results []model.ReviewerResult, selected map[string]bool, ob
 			continue
 		}
 		retryAt := result.RetryAt
-		if retryAt == nil {
+		if retryAt == nil && result.FailureKind != "provider_setup" {
 			if parsed, quota := provider.QuotaRetryAt(result.Error, observedAt); quota && !parsed.IsZero() {
 				retryAt = &parsed
 			}

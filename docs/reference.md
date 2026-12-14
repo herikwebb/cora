@@ -67,14 +67,18 @@ command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
 A pinned wrapper that rejects or times out on `--version` must still pass the
 login check. Its version and model support stay unknown. If every automatically
 discovered CLI fails its version check, CORA reports the last failure.
-Review progress and `cora show` include the selected executable and version.
+If the preferred automatic choice fails the login or billing check, CORA
+tries the next CLI that confirms support for the same model and effort. Pinned
+commands stay exclusive. Review progress and `cora show` include the selected
+executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with
 `codex debug models --bundled`. A listed model with an incompatible effort
 stops that reviewer before a model request unless a newer CLI has an
 unreadable catalog. In that case CORA uses the newer CLI with compatibility
-marked unknown. Unlisted models and unavailable catalogs remain unverified because account access and custom API models can
-differ from the bundled catalog.
+marked unknown. Unlisted models and unavailable catalogs remain unverified
+because account access and custom API models can differ from the bundled
+catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.
 Codex also accepts `none`, `minimal`, and `ultra`. Ultra runs keep their session
