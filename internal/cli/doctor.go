@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/herikwebb/cora/internal/config"
@@ -50,12 +52,17 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			// Personal diagnostics also work outside Git. Inside a checkout,
 			// exclude executables supplied by that checkout even without --base.
 			repo, discoverErr := gitx.Discover(ctx, opts.repo)
+			if discoverErr != nil {
+				if input.Base != "" {
+					return discoverErr
+				}
+				if !outsideCheckout(opts.repo) {
+					return fmt.Errorf("cannot verify the checkout for provider checks: %w", discoverErr)
+				}
+			}
 			if input.Base == "" {
 				cfg, err = config.ApplyRepository(cfg, "", nil)
 			} else {
-				if discoverErr != nil {
-					return discoverErr
-				}
 				base, resolveErr := repo.ResolveRevision(ctx, input.Base)
 				if resolveErr != nil {
 					return resolveErr
@@ -96,6 +103,36 @@ func newDoctorCommand(opts *options) *cobra.Command {
 	command.Flags().StringVar(&input.Base, "base", "", "also load .cora/config.toml from this trusted Git revision")
 	command.Flags().BoolVar(&input.AllowAPIBilling, "allow-api-billing", false, "allow API-key authentication for the checks")
 	return command
+}
+
+// A failed Git lookup can also mean Git is missing or the checkout cannot be
+// inspected. Personal checks may proceed without a root only when no ancestor
+// has a .git file or directory and no explicit Git location is set.
+func outsideCheckout(start string) bool {
+	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
+		return false
+	}
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return false
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return false
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
+		}
+		dir = parent
+	}
 }
 
 func runProviderChecks(ctx context.Context, repoRoot string, cfg config.Config, reviewers []planReviewer) (doctorReport, error) {

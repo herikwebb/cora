@@ -244,3 +244,40 @@ enabled=false
 		t.Fatal("executed wrapper changed by reviewed branch")
 	}
 }
+
+func TestDoctorRequiresDiscoveryInsideCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	personal, err := config.UserPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLIFile(t, personal, `minimum_approvals=1
+[reviewers.codex]
+command="./wrapper"
+[reviewers.claude]
+enabled=false
+[escalation]
+enabled=false
+`)
+	root := t.TempDir()
+	gitCLI(t, root, "init", "-b", "main")
+	dir := filepath.Join(root, "nested")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := os.WriteFile("wrapper", []byte("#!/bin/sh\necho ran > \"$0.ran\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir()) // Git is unavailable.
+	if out, err := runDoctorCLI(t, "doctor"); err == nil || !strings.Contains(err.Error(), "cannot verify the checkout") {
+		t.Fatalf("doctor ignored failed Git discovery: %s, %v", out, err)
+	}
+	if _, err := os.Stat("wrapper.ran"); !os.IsNotExist(err) {
+		t.Fatal("executed a checkout wrapper after discovery failed")
+	}
+}
