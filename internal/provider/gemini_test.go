@@ -62,7 +62,7 @@ func geminiTestCLI(t *testing.T, version, body string) string {
 }
 
 func geminiSuccessEnvelope() string {
-	return `{"response":"{\"schema_version\":\"1\",\"verdict\":\"approve\",\"context_complete\":true,\"summary\":\"Reviewed.\",\"findings\":[],\"reviewed_paths\":[\"app.go\"],\"omitted_paths\":[],\"residual_risks\":[]}","stats":{"models":{"gemini-2.5-pro":{"api":{"totalRequests":2},"tokens":{"prompt":100,"cached":20,"candidates":30,"thoughts":40}}}}}`
+	return `{"response":"{\"schema_version\":\"1\",\"verdict\":\"approve\",\"context_complete\":true,\"summary\":\"Reviewed.\",\"findings\":[],\"reassessments\":null,\"reviewed_paths\":[\"app.go\"],\"omitted_paths\":[],\"residual_risks\":[]}","stats":{"models":{"gemini-2.5-pro":{"api":{"totalRequests":2},"tokens":{"prompt":100,"cached":20,"candidates":30,"thoughts":40}}}}}`
 }
 
 func TestGeminiReviewCompletesWithPrivateConfiguration(t *testing.T) {

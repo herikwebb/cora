@@ -127,17 +127,18 @@ type CrossExamination struct {
 }
 
 type ReviewReport struct {
-	SchemaVersion   string    `json:"schema_version"`
-	Reviewer        string    `json:"reviewer,omitempty"`
-	BaseSHA         string    `json:"base_sha,omitempty"`
-	HeadSHA         string    `json:"head_sha,omitempty"`
-	Verdict         string    `json:"verdict"`
-	ContextComplete bool      `json:"context_complete"`
-	Summary         string    `json:"summary"`
-	Findings        []Finding `json:"findings"`
-	ReviewedPaths   []string  `json:"reviewed_paths"`
-	OmittedPaths    []string  `json:"omitted_paths"`
-	ResidualRisks   []string  `json:"residual_risks"`
+	SchemaVersion   string         `json:"schema_version"`
+	Reviewer        string         `json:"reviewer,omitempty"`
+	BaseSHA         string         `json:"base_sha,omitempty"`
+	HeadSHA         string         `json:"head_sha,omitempty"`
+	Verdict         string         `json:"verdict"`
+	ContextComplete bool           `json:"context_complete"`
+	Summary         string         `json:"summary"`
+	Findings        []Finding      `json:"findings"`
+	Reassessments   []Reassessment `json:"reassessments"`
+	ReviewedPaths   []string       `json:"reviewed_paths"`
+	OmittedPaths    []string       `json:"omitted_paths"`
+	ResidualRisks   []string       `json:"residual_risks"`
 }
 
 type ReviewerResult struct {
@@ -349,6 +350,7 @@ type Decision struct {
 	BlockingFindings     int                   `json:"blocking_findings"`
 	NonBlockingFindings  int                   `json:"non_blocking_findings"`
 	Findings             []ConsolidatedFinding `json:"findings,omitempty"`
+	FollowUp             *FollowUpReport       `json:"follow_up,omitempty"`
 	CarryForwardFindings []ConsolidatedFinding `json:"carry_forward_findings"`
 	RejectedFindings     []ConsolidatedFinding `json:"rejected_findings,omitempty"`
 	CrossExaminations    []CrossExamination    `json:"cross_examinations,omitempty"`
@@ -373,6 +375,7 @@ type Manifest struct {
 	ActiveExecution         Duration                          `json:"active_execution_ms"`
 	ActiveTimingBasis       string                            `json:"active_timing_basis,omitempty"`
 	ParentRunID             string                            `json:"parent_run_id,omitempty"`
+	FollowUp                *FollowUpContext                  `json:"follow_up,omitempty"`
 	RetryLimitOverrides     *RetryLimitOverrides              `json:"retry_limit_overrides,omitempty"`
 	ReviewerExecutionLimits map[string]ReviewerExecutionLimit `json:"reviewer_execution_limits,omitempty"`
 	AutoFixLoopID           string                            `json:"auto_fix_loop_id,omitempty"`

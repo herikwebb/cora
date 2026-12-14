@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
+const geminiValidReport = `{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"Reviewed the change.","findings":[],"reassessments":null,"reviewed_paths":["main.go"],"omitted_paths":[],"residual_risks":[]}`
 const geminiValidFinding = `{"id":"F1","severity":"minor","confidence":0.8,"file":"main.go","line":3,"claim":"An edge case fails.","evidence":"The branch skips the guard.","suggested_fix":"Check the guard.","disposition":null,"reachability":null}`
 
 func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
@@ -27,6 +27,31 @@ func TestParseGeminiReportTextAcceptsCanonicalReportAndJSONFence(t *testing.T) {
 	withFinding := strings.Replace(geminiValidReport, `"findings":[]`, `"findings":[`+geminiValidFinding+`]`, 1)
 	if report, err := parseGeminiReportText(withFinding); err != nil || len(report.Findings) != 1 {
 		t.Fatalf("valid nullable finding = %#v, %v", report, err)
+	}
+}
+
+func TestReassessmentValidation(t *testing.T) {
+	with := func(items string) string {
+		return strings.Replace(geminiValidReport, `"reassessments":null`, `"reassessments":`+items, 1)
+	}
+	item := `{"finding_id":"old","status":"resolved","evidence":"Default added"}`
+	if report, err := parseGeminiReportText(with("[" + item + "]")); err != nil || len(report.Reassessments) != 1 {
+		t.Fatalf("report = %#v, %v", report, err)
+	}
+	mismatched := with("[" + strings.Replace(item, "resolved", "unresolved", 1) + "]")
+	mismatched = strings.Replace(mismatched, `"findings":[]`, `"findings":[`+geminiValidFinding+`]`, 1)
+	if report, err := parseGeminiReportText(mismatched); err != nil || len(report.Findings) != 1 || report.Findings[0].ID != "F1" {
+		t.Fatalf("lost current finding with a local ID: %#v, %v", report, err)
+	}
+	for _, items := range []string{
+		"[" + item + "," + item + "]",
+		"[" + strings.Replace(item, "resolved", "accepted", 1) + "]",
+		"[" + strings.Replace(item, "Default added", "", 1) + "]",
+		`[{"finding_id":"old","status":"resolved"}]`,
+	} {
+		if _, err := parseGeminiReportText(with(items)); err == nil {
+			t.Fatalf("accepted %s", items)
+		}
 	}
 }
 

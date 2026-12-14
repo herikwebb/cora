@@ -3,6 +3,7 @@ package record
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	"github.com/herikwebb/cora/internal/model"
+	"github.com/herikwebb/cora/internal/verdict"
 )
 
-func TestValidateReviewArtifactsRejectsTamperedCoreArtifacts(t *testing.T) {
+func newReviewArtifactFixture(t *testing.T) (Store, Run, model.Manifest, model.Decision) {
+	t.Helper()
 	store := New(t.TempDir())
 	run, err := store.Create(time.Unix(1, 0), "head")
 	if err != nil {
@@ -53,6 +56,60 @@ func TestValidateReviewArtifactsRejectsTamperedCoreArtifacts(t *testing.T) {
 		SchemaHash:    artifactHash(artifacts["review.schema.json"]),
 		DecisionHash:  decisionHash,
 	}
+	return store, run, manifest, decision
+}
+
+func TestRetryRequiresEveryOrdinaryReviewerEvenWithoutRechecks(t *testing.T) {
+	store, run, manifest, decision := newReviewArtifactFixture(t)
+	manifest.FollowUp = &model.FollowUpContext{RunID: "previous", Findings: []model.ConsolidatedFinding{{ID: "old"}}}
+	manifest.Reviewers = []model.ReviewerResult{
+		{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{Verdict: "approve", ContextComplete: true, Reassessments: []model.Reassessment{{FindingID: "old", Status: "resolved", Evidence: "Guard added"}}}},
+		{Reviewer: "claude", Status: "completed", Report: &model.ReviewReport{Verdict: "approve", ContextComplete: true}},
+	}
+	context, err := json.Marshal(manifest.FollowUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := []byte("review\nFollow-up context: " + string(context) + "\n")
+	if err := WriteFile(filepath.Join(run.Path, "prompt.md"), prompt); err != nil {
+		t.Fatal(err)
+	}
+	manifest.PromptHash = artifactHash(prompt)
+	decision.FollowUp = verdict.CompareFollowUp(manifest.FollowUp, nil, manifest.Reviewers)
+	if len(decision.FollowUp.Unverified) != 1 {
+		t.Fatal("silent reviewer did not prevent resolution")
+	}
+	write := func() {
+		t.Helper()
+		manifest.DecisionHash, err = WriteHashedJSON(filepath.Join(run.Path, "decision.json"), decision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteJSON(filepath.Join(run.Path, "manifest.json"), manifest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	if _, err := store.ExactDiffReviewerLineage(run, manifest.Target, ""); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Reviewers[1].Status = "incomplete"
+	if err := store.ValidateReviewArtifacts(run, manifest); err == nil {
+		t.Fatal("changed eligibility accepted")
+	}
+	manifest.Reviewers = manifest.Reviewers[:1]
+	for _, hash := range []string{decision.FollowUp.ReassessmentHash, ""} {
+		// Even an older comparison without a digest must still agree on resolution.
+		decision.FollowUp.ReassessmentHash = hash
+		write()
+		if _, err := store.ExactDiffReviewerLineage(run, manifest.Target, ""); err == nil || !strings.Contains(err.Error(), "follow-up assessments") {
+			t.Fatalf("missing silent reviewer error = %v", err)
+		}
+	}
+}
+
+func TestValidateReviewArtifactsRejectsTamperedCoreArtifacts(t *testing.T) {
+	store, run, manifest, decision := newReviewArtifactFixture(t)
 	if err := store.ValidateReviewArtifacts(run, manifest); err != nil {
 		t.Fatalf("validate intact artifacts: %v", err)
 	}
@@ -77,6 +134,18 @@ func TestValidateReviewArtifactsRejectsTamperedCoreArtifacts(t *testing.T) {
 		})
 	}
 
+	verified, err := store.LoadVerifiedDecision(run, manifest)
+	if err != nil || verified.RunID != run.ID {
+		t.Fatalf("verified decision: %+v, %v", verified, err)
+	}
+	replacement := decision
+	replacement.Findings = []model.ConsolidatedFinding{{ID: "different-finding"}}
+	if err := WriteJSON(filepath.Join(run.Path, "decision.json"), replacement); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := store.LoadVerifiedDecision(run, manifest); err == nil || !strings.Contains(err.Error(), "recorded hash") || changed.RunID != "" || len(verified.Findings) != 0 {
+		t.Fatalf("accepted replacement decision: %+v, %v", changed, err)
+	}
 	decision.HeadSHA = "different-head"
 	tamperedHash, err := WriteHashedJSON(filepath.Join(run.Path, "decision.json"), decision)
 	if err != nil {

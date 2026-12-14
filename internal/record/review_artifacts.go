@@ -1,15 +1,19 @@
 package record
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
 	"path/filepath"
 
 	"github.com/herikwebb/cora/internal/model"
+	"github.com/herikwebb/cora/internal/verdict"
 	"github.com/herikwebb/cora/internal/webevidence"
 )
 
@@ -27,10 +31,23 @@ func ValidateCanonicalPatch(run Run, target model.Target) error {
 // ValidateReviewArtifacts re-establishes the integrity of every immutable
 // input recorded for a review before its results are replayed or trusted.
 func (s Store) ValidateReviewArtifacts(run Run, manifest model.Manifest) error {
-	return s.validateReviewArtifacts(run, manifest, make(map[string]bool))
+	return s.validateReviewArtifacts(run, manifest, make(map[string]bool), &model.Decision{})
 }
 
-func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visiting map[string]bool) error {
+// LoadVerifiedDecision returns the decision decoded from the same bounded
+// bytes checked against the manifest, without reopening the saved file.
+func (s Store) LoadVerifiedDecision(run Run, manifest model.Manifest) (model.Decision, error) {
+	if manifest.DecisionHash == "" {
+		return model.Decision{}, errors.New("recorded decision has no hash")
+	}
+	var decision model.Decision
+	if err := s.validateReviewArtifacts(run, manifest, make(map[string]bool), &decision); err != nil {
+		return model.Decision{}, err
+	}
+	return decision, nil
+}
+
+func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visiting map[string]bool, decision *model.Decision) error {
 	if run.ID == "" || run.Path == "" || manifest.RunID != run.ID {
 		return errors.New("review manifest does not identify its run")
 	}
@@ -77,11 +94,8 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	if isWebCollection && !manifest.FinishedAt.IsZero() && manifest.DecisionHash == "" {
 		return errors.New("finished web evidence record is missing its decision hash")
 	}
-	if manifest.DecisionHash != "" {
-		artifacts = append(artifacts, struct {
-			name string
-			hash string
-		}{name: "decision.json", hash: manifest.DecisionHash})
+	if manifest.FollowUp != nil && !manifest.FinishedAt.IsZero() && manifest.DecisionHash == "" {
+		return errors.New("finished follow-up record is missing its decision hash")
 	}
 	for _, artifact := range artifacts {
 		if err := validateReviewArtifactHash(filepath.Join(run.Path, artifact.name), artifact.hash); err != nil {
@@ -89,7 +103,11 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 		}
 	}
 	if manifest.DecisionHash != "" {
-		if err := validateDecisionBinding(run, manifest); err != nil {
+		if err := validateDecisionBinding(run, manifest, decision); err != nil {
+			return err
+		}
+	} else if !manifest.FinishedAt.IsZero() {
+		if err := validateLegacyDecision(run); err != nil {
 			return err
 		}
 	}
@@ -112,6 +130,12 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	}
 	if err := webevidence.ValidatePromptBinding(run.Path, manifest.WebEvidence, prompt); err != nil {
 		return err
+	}
+	if manifest.FollowUp != nil {
+		context, err := json.Marshal(manifest.FollowUp)
+		if err != nil || !bytes.Contains(prompt, []byte("\nFollow-up context: "+string(context)+"\n")) {
+			return errors.New("follow-up context does not match the recorded prompt")
+		}
 	}
 
 	if manifest.WebEvidence == nil {
@@ -142,7 +166,7 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 			!sameExactTarget(parentManifest.Target, manifest.Target) {
 			return errors.New("web evidence source run belongs to a different repository or target")
 		}
-		if err := s.validateReviewArtifacts(parent, parentManifest, visiting); err != nil {
+		if err := s.validateReviewArtifacts(parent, parentManifest, visiting, &model.Decision{}); err != nil {
 			return fmt.Errorf("validate web evidence source run: %w", err)
 		}
 		if parentManifest.WebEvidence == nil || parentManifest.WebEvidence.SnapshotSHA256 != snapshot.SnapshotSHA256 {
@@ -152,19 +176,66 @@ func (s Store) validateReviewArtifacts(run Run, manifest model.Manifest, visitin
 	return nil
 }
 
-func validateDecisionBinding(run Run, manifest model.Manifest) error {
+func validateDecisionBinding(run Run, manifest model.Manifest, decision *model.Decision) error {
 	contents, err := readReviewArtifact(filepath.Join(run.Path, "decision.json"), maxRecordedDecisionBytes)
 	if err != nil {
-		return fmt.Errorf("read recorded decision: %w", err)
+		return fmt.Errorf("read recorded decision.json: %w", err)
 	}
-	var decision model.Decision
-	if err := json.Unmarshal(contents, &decision); err != nil {
+	digest := sha256.Sum256(contents)
+	if hex.EncodeToString(digest[:]) != manifest.DecisionHash {
+		return errors.New("validate recorded decision.json: artifact does not match its recorded hash")
+	}
+	if err := json.Unmarshal(contents, decision); err != nil {
 		return fmt.Errorf("parse recorded decision: %w", err)
 	}
 	if decision.SchemaVersion != manifest.SchemaVersion || decision.RunID != manifest.RunID ||
 		decision.BaseSHA != manifest.Target.BaseSHA || decision.HeadSHA != manifest.Target.HeadSHA ||
 		decision.DiffHash != manifest.Target.DiffHash || decision.StrictPolicy != manifest.StrictPolicy {
 		return errors.New("recorded decision is not bound to its manifest and exact target")
+	}
+	if (manifest.FollowUp == nil) != (decision.FollowUp == nil) ||
+		(manifest.FollowUp != nil && (manifest.FollowUp.RunID == "" || manifest.FollowUp.RunID != decision.FollowUp.RunID)) {
+		return errors.New("recorded decision and manifest disagree on the follow-up source")
+	}
+	if comparison := decision.FollowUp; comparison != nil {
+		if comparison.ReassessmentHash != "" && !verdict.MatchesFollowUpReassessmentHash(comparison.ReassessmentHash, manifest.Reviewers) {
+			return errors.New("recorded decision and manifest disagree on follow-up assessments")
+		}
+		for _, group := range []struct {
+			entries          []model.FindingComparison
+			resolved, linked bool
+		}{{comparison.Resolved, true, false}, {comparison.Unresolved, false, true}, {comparison.Unverified, false, false}} {
+			for _, entry := range group.entries {
+				assessments, allResolved := verdict.FollowUpAssessments(entry.Previous.ID, manifest.Reviewers)
+				linked := entry.CurrentID != ""
+				resolved := !linked && allResolved && len(assessments) > 0
+				if linked != group.linked || resolved != group.resolved || !maps.Equal(assessments, entry.Assessments) {
+					return fmt.Errorf("recorded decision and manifest disagree on follow-up assessments for %s", entry.Previous.ID)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Ordinary legacy runs can lack a decision or its hash. A saved comparison
+// proves this is a newer record that must retain its context and hash.
+func validateLegacyDecision(run Run) error {
+	contents, err := readReviewArtifact(filepath.Join(run.Path, "decision.json"), maxRecordedDecisionBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var decision struct {
+		FollowUp *json.RawMessage `json:"follow_up"`
+	}
+	if err := json.Unmarshal(contents, &decision); err != nil {
+		return err
+	}
+	if decision.FollowUp != nil {
+		return errors.New("recorded follow-up is missing its context and decision hash")
 	}
 	return nil
 }

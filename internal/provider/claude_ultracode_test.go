@@ -100,12 +100,12 @@ fi
 if [ ! -f inspection.args ]; then
   printf '%s\000' "$@" > inspection.args
   cat > inspection.prompt
-  echo '{"type":"result","is_error":true,"terminal_reason":"max_turns","errors":["Reached maximum number of turns (3)"],"num_turns":3,"total_cost_usd":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":10},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
+  echo '{"type":"result","is_error":true,"terminal_reason":"max_turns","errors":["Reached maximum number of turns (3)"],"num_turns":3,"total_cost_usd":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":10},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reassessments":null,"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
   exit 1
 fi
 printf '%s\000' "$@" > finalization.args
 cat > finalization.prompt
-echo '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.5,"usage":{"input_tokens":25,"output_tokens":10,"thinking_tokens":2},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
+echo '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.5,"usage":{"input_tokens":25,"output_tokens":10,"thinking_tokens":2},"structured_output":{"schema_version":"1","verdict":"abstain","context_complete":false,"summary":"inspection was incomplete","findings":[],"reassessments":null,"reviewed_paths":[],"omitted_paths":["app.go"],"residual_risks":["turn ceiling reached"]}}'
 `
 			if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
 				t.Fatal(err)

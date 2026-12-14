@@ -6,6 +6,7 @@ Use these recipes after [installing CORA](../README.md). Replace
 - [Choose a review target](#choose-a-review-target)
 - [Preview a review](#preview-a-review)
 - [Review before opening a pull request](#review-before-opening-a-pull-request)
+- [Follow up after making changes](#follow-up-after-making-changes)
 - [Add checks or evidence](#add-checks-or-evidence)
 - [Request an additional security review](#request-an-additional-security-review)
 - [Retry an incomplete review](#retry-an-incomplete-review)
@@ -90,6 +91,44 @@ Every review creates a new run directory and preserves earlier feedback.
 Coding agents can use `--json` and the documented [exit codes](reference.md#exit-codes)
 as their control interface. For a bounded coding-agent loop, see
 [auto-fix](auto-fix.md).
+
+## Follow up after making changes
+
+Use `--follow-up latest` or supply a run ID from `cora list`. Select the
+current target as usual. The earlier run can cover a different commit or
+working tree in this repository.
+
+```bash
+cora review --follow-up latest
+cora review --uncommitted --follow-up latest
+cora show latest --json
+```
+
+CORA verifies the saved decision and patch, then asks each reviewer to inspect
+the full current change and recheck the earlier findings. The new review uses
+its own checks, evidence and approvals. Use `retry` for an interrupted review
+of the **same** patch. A retry keeps the original comparison even if a newer
+run exists. A follow-up applies to one review and cannot use `--auto-fix`.
+
+The comparison appears in `review`, `show` and the decision's `follow_up` JSON.
+An issue is **resolved** only when all ordinary reviewers give explicit
+evidence of a fix. A matching open finding is **unresolved**. Gaps and
+uncertainty stay **unverified** for the next follow-up. A newly reported
+finding may have existed before the earlier review.
+
+To record an intentional design choice, find its CORA finding ID in
+`cora show` and explain why the behavior is intentional. When a different
+issue takes over an old location, the report identifies which ID to use in
+the next follow-up. The JSON field `follow_up.comparison_ids` maps each
+affected current finding to that ID. Repeat the flag for additional choices.
+
+```bash
+cora review --follow-up latest --accept-design 'cora-abc123def456=Keep the old field name for existing clients'
+```
+
+Accepted decisions remain visible in later follow-ups. These notes cannot
+suppress a current finding, override the approval policy or retire an open
+finding on the same exact patch.
 
 ## Add checks or evidence
 

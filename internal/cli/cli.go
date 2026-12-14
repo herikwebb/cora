@@ -156,6 +156,8 @@ func newConfigCommand(opts *options) *cobra.Command {
 
 func newReviewCommand(opts *options) *cobra.Command {
 	var base string
+	var followUpID string
+	var acceptDesigns []string
 	var commit string
 	var revisionRange string
 	var uncommitted bool
@@ -186,6 +188,15 @@ func newReviewCommand(opts *options) *cobra.Command {
 		RunE: func(command *cobra.Command, _ []string) error {
 			ctx := command.Context()
 			autoOnlyFlags := []string{"until", "max-iterations", "max-duration", "max-turns", "max-cost-usd", "agent-timeout"}
+			if command.Flags().Changed("follow-up") && strings.TrimSpace(followUpID) == "" {
+				return errors.New("--follow-up requires latest or a run ID")
+			}
+			if len(acceptDesigns) > 0 && followUpID == "" {
+				return errors.New("--accept-design requires --follow-up")
+			}
+			if autoFix && followUpID != "" {
+				return errors.New("--follow-up is for a single review and cannot be combined with --auto-fix")
+			}
 			if resumeAutoFix != "" && !autoFix {
 				return errors.New("--resume requires --auto-fix")
 			}
@@ -278,6 +289,17 @@ func newReviewCommand(opts *options) *cobra.Command {
 					return stateError{state: loop.State}
 				}
 				return nil
+			}
+			var followUp *model.FollowUpContext
+			if followUpID != "" {
+				identity, err := repo.StableIdentity(ctx)
+				if err != nil {
+					return err
+				}
+				followUp, err = loadFollowUp(record.New(repo.CommonDir), followUpID, identity, acceptDesigns)
+				if err != nil {
+					return fmt.Errorf("load follow-up review: %w", err)
+				}
 			}
 			personalConfig, err := config.LoadPersonal()
 			if err != nil {
@@ -387,6 +409,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 				return nil
 			}
 			decision, err := runner(command).RunWithOptions(ctx, repo, target, cfg, orchestrator.RunOptions{
+				FollowUp:                followUp,
 				ValidationEvidencePaths: validationEvidence, WebEvidenceURLs: webEvidence,
 			})
 			if err != nil {
@@ -407,6 +430,8 @@ func newReviewCommand(opts *options) *cobra.Command {
 	}
 	reviewers.addFlags(command)
 	command.Flags().StringVar(&base, "base", "", "base branch or commit")
+	command.Flags().StringVar(&followUpID, "follow-up", "", "compare a fresh review with a prior run (latest or run ID)")
+	command.Flags().StringArrayVar(&acceptDesigns, "accept-design", nil, "record a previous design choice as FINDING_ID=reason (repeatable, requires --follow-up)")
 	command.Flags().StringVar(&commit, "commit", "", "review one commit")
 	command.Flags().StringVar(&revisionRange, "range", "", "review BASE..HEAD")
 	command.Flags().BoolVar(&uncommitted, "uncommitted", false, "review working-tree changes")
@@ -546,7 +571,7 @@ func newRetryCommand(opts *options) *cobra.Command {
 			if !valid {
 				return fmt.Errorf("run %s no longer matches its recorded Git target", parentRun.ID)
 			}
-			if record.IsWebEvidenceRun(parentRun) || parentManifest.WebEvidence != nil {
+			if record.IsWebEvidenceRun(parentRun) || parentManifest.WebEvidence != nil || parentManifest.FollowUp != nil {
 				if err := store.ValidateReviewArtifacts(parentRun, parentManifest); err != nil {
 					return fmt.Errorf("run %s has invalid immutable review inputs: %w", parentRun.ID, err)
 				}
@@ -636,6 +661,7 @@ func newRetryCommand(opts *options) *cobra.Command {
 				previousCross = nil
 			}
 			runOptions := orchestrator.RunOptions{
+				FollowUp:    parentManifest.FollowUp,
 				ParentRunID: parentRun.ID, RetryLimitOverrides: limitOverrides, ReviewerExecutionLimits: reviewerExecutionLimits,
 				RetryReviewers: selected, ReuseReviewers: previous, ReuseSecurityReviews: previousSecurity,
 				ReuseCrossExaminations: previousCross,
@@ -1714,6 +1740,9 @@ func printConsolidatedDetails(writer io.Writer, decision model.Decision) {
 		fmt.Fprintln(writer, "\nFindings:")
 		for _, finding := range decision.Findings {
 			fmt.Fprintf(writer, "  [Severity: %s] %s:%d %s (%s)\n", findingSeverityLabel(finding.Severity), finding.File, finding.Line, finding.Claim, strings.Join(finding.Reviewers, ", "))
+			if finding.ID != "" {
+				fmt.Fprintf(writer, "    Finding ID: %s\n", finding.ID)
+			}
 			fmt.Fprintf(writer, "    Confidence: %.0f%%\n", finding.Confidence*100)
 			if len(finding.CarriedFromRunIDs) > 0 {
 				fmt.Fprintf(writer, "    Carried from runs: %s\n", strings.Join(finding.CarriedFromRunIDs, ", "))
@@ -2003,6 +2032,7 @@ func printDecision(decision model.Decision) {
 		fmt.Printf("%-8s %s\n", "check:"+name, decision.Checks[name])
 	}
 	fmt.Printf("Findings: %s\n", formatDecisionFindingSummary(decision))
+	printFollowUp(os.Stdout, decision.FollowUp)
 	if !usageEmpty(decision.IncrementalUsage) || !usageEmpty(decision.CumulativeUsage) {
 		fmt.Printf("Usage this run: %s\n", formatUsage(decision.IncrementalUsage))
 		fmt.Printf("Usage cumulative: %s\n", formatUsage(decision.CumulativeUsage))
