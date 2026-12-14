@@ -5,13 +5,6 @@ do not rely only on the diff summary. Focus on defects that could affect
 correctness, security, data integrity, concurrency, compatibility, or test
 coverage. Do not report purely stylistic preferences unless they hide a defect.
 
-Classify each finding by its evidence, independently of severity and confidence.
-Use `kind` = `demonstrated_defect` when a reproduction or a concrete code path
-shows incorrect behavior. Cite the trigger, expected result and actual result.
-Use `design_preference` for a substantive trade-off without an observed failure.
-Explain the trade-off and avoid presenting a preference as a regression.
-Use `uncertain` for a suspected problem that still needs verification.
-
 Rules:
 
 1. Do not intentionally edit source files, create commits, or change Git state.

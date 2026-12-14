@@ -451,6 +451,8 @@ func TestRunnerWithSubscriptionBackedCLIAdapters(t *testing.T) {
 	for _, rule := range []string{
 		"change_relation", "regression", "pre_existing", "uncertain", "worsens it",
 		"independently of the patch", "cannot establish a regression",
+		"demonstrated_defect", "design_preference", "independently of severity and confidence",
+		"a reproduction or a concrete code path", "without an observed failure", "still needs verification",
 	} {
 		if !bytes.Contains(policyContents, []byte(rule)) {
 			t.Errorf("shared reviewer policy for custom prompt is missing %q", rule)
