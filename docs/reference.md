@@ -90,20 +90,27 @@ Gemini is an optional third reviewer.
 | Claude | `opus` | `high` | 1 |
 | Gemini (optional) | `gemini-2.5-pro` | Not supported | 1 |
 
-Codex requires a ChatGPT login by default. Claude requires first-party
+By default Codex must report `Logged in using ChatGPT` on stdout or stderr.
+Ambiguous or conflicting login messages fail the billing check.
+Claude requires first-party
 Claude.ai subscription authentication by default.
 
 For the default `codex` command, reviews and auto-fix compare the first executable
 on `PATH` with the CLIs bundled in ChatGPT.app and Codex.app in `/Applications`
 and `~/Applications`. CORA prefers a CLI that lists the configured model and
-effort, then the newest version. Ties favor `PATH`. Use a full path or a custom
+effort, then the newest version, including prerelease order. Equal versions and
+ties with an unrecognized version favor `PATH`. Use a full path or a custom
 command name in `reviewers.codex.command` or `auto_fix.command` to pin a CLI.
+A pinned wrapper that rejects or times out on `--version` must still pass the
+login check. Its version and model support stay unknown. If every automatically
+discovered CLI fails its version check, CORA reports the last failure.
 Review progress and `cora show` include the selected executable and version.
 
 CORA reads each recognized Codex CLI's local catalog with
 `codex debug models --bundled`. A listed model with an incompatible effort
-stops that reviewer before a model request. Unlisted models and unavailable
-catalogs remain unverified because account access and custom API models can
+stops that reviewer before a model request unless a newer CLI has an
+unreadable catalog. In that case CORA uses the newer CLI with compatibility
+marked unknown. Unlisted models and unavailable catalogs remain unverified because account access and custom API models can
 differ from the bundled catalog.
 
 For Codex and Claude, `effort` accepts `low`, `medium`, `high`, `xhigh`, or `max`.
@@ -126,6 +133,11 @@ built-in defaults. It works outside a repository and requires no changes. Use
 `--base` to also read settings from a specific trusted Git revision.
 `plan --preflight` checks the scheduled and conditional reviewers in the
 target's effective configuration. Plain `plan` never launches a provider CLI.
+
+Keep reviewer executables and auto-fix commands outside the reviewed checkout.
+CORA checks their paths before running them, including symlink targets.
+Relative command paths start at the directory where you launched CORA.
+Use a trusted external wrapper or an installed provider CLI.
 
 These checks run the configured executables in temporary directories. They
 inspect versions and local authentication, including Gemini's cached login

@@ -43,7 +43,7 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 		result.Error = "Gemini requires a model and positive max_turns; effort, finalization_turns, and max_budget_usd are unsupported"
 		return result
 	}
-	path, err := locateGemini(g.Config.Command)
+	path, err := locateGemini(request.RepoRoot, g.Config.Command)
 	if err != nil {
 		result.Error = err.Error()
 		return result
@@ -125,8 +125,8 @@ func (g Gemini) Review(parent context.Context, request Request) (result model.Re
 	return result
 }
 
-func locateGemini(command string) (string, error) {
-	path, err := absoluteCommand(command)
+func locateGemini(repoRoot, command string) (string, error) {
+	path, err := absoluteCommand(repoRoot, command)
 	if err != nil {
 		return "", fmt.Errorf("find Gemini CLI: %w", err)
 	}

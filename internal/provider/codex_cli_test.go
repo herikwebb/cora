@@ -2,12 +2,14 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/herikwebb/cora/internal/config"
 )
@@ -57,11 +59,11 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 	limited := fakeCodexCatalog(t, "0.181.0", strings.ReplaceAll(catalog, "ultra", "high"))
 	unknown := fakeCodexCatalog(t, "0.200.0", "invalid")
 	t.Setenv("PATH", filepath.Dir(old))
-	paths, err := codexCandidates("codex", []string{newer, unlisted, limited, unknown, old})
+	paths, err := codexCandidates("", "codex", []string{newer, unlisted, limited, unknown, old})
 	if err != nil || !slices.Equal(paths, []string{old, newer, unlisted, limited, unknown}) {
 		t.Fatalf("paths = %v, %v", paths, err)
 	}
-	got, err := selectCodex(context.Background(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra")
+	got, err := selectCodex(context.Background(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
 	if err != nil || got.Tool != newer || got.ToolVersion != "codex-cli 0.177.4" || got.ModelSupport != "supported" {
 		t.Fatalf("selected = %+v, %v", got, err)
 	}
@@ -70,18 +72,26 @@ func TestSelectCodexPrefersModelAndEffortThenVersion(t *testing.T) {
 			t.Errorf("unexpected command for %s", path)
 		}
 	}
-	got, err = selectCodex(context.Background(), paths[:2], t.TempDir(), nil, "private-model", "high")
+	got, err = selectCodex(context.Background(), paths[:2], t.TempDir(), nil, "private-model", "high", false)
 	if err != nil || got.ModelSupport != "unlisted" || got.Tool != newer {
 		t.Fatalf("unlisted model = %+v, %v", got, err)
 	}
-	got, err = selectCodex(context.Background(), []string{unlisted, limited, unknown}, t.TempDir(), nil, "gpt-6.3-astra", "ultra")
-	if err == nil || got.Tool != limited || got.ModelSupport != "unsupported" {
-		t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
+	for _, paths := range [][]string{{limited, unknown}, {unknown, limited, unlisted}} {
+		got, err = selectCodex(t.Context(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
+		if err != nil || got.Tool != unknown || got.ModelSupport != "unknown" {
+			t.Fatalf("older catalog blocked a newer CLI: %+v, %v", got, err)
+		}
 	}
-	if _, err := codexCandidates("missing-wrapper", paths); err == nil {
+	for _, paths := range [][]string{{unlisted, limited}, {limited, fakeCodexCatalog(t, "0.181.0", "invalid")}, {fakeCodexCatalog(t, "0.177.4", "invalid"), limited}} {
+		got, err = selectCodex(t.Context(), paths, t.TempDir(), nil, "gpt-6.3-astra", "ultra", false)
+		if err == nil || got.Tool != limited || got.ModelSupport != "unsupported" {
+			t.Fatalf("missing model masked a known effort mismatch: %+v, %v", got, err)
+		}
+	}
+	if _, err := codexCandidates("", "missing-wrapper", paths); err == nil {
 		t.Fatal("missing custom command fell back to bundled Codex")
 	}
-	pinned, err := codexCandidates(old, paths)
+	pinned, err := codexCandidates("", old, paths)
 	if err != nil || !slices.Equal(pinned, []string{old}) {
 		t.Fatalf("explicit path must pin the executable, got %v, %v", pinned, err)
 	}
@@ -100,5 +110,94 @@ func TestCodexRejectsKnownEffortMismatchBeforeReviewOrFix(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".unexpected"); !os.IsNotExist(err) {
 		t.Fatal("mismatch must stop before authentication or model calls")
+	}
+}
+
+func TestSelectCodexRespectsPrereleasesAndPATHTies(t *testing.T) {
+	for _, tt := range []struct {
+		first, second string
+		wantSecond    bool
+	}{
+		{"0.177.4-alpha.1", "0.177.4", true},
+		{"0.177.4-alpha.2", "0.177.4-alpha.10", true},
+		{"0.177.4", "0.177.4-alpha.10", false},
+		{"0.177.4", "0.177.4+build", false},
+		{"wrapper", "0.177.4", false},
+	} {
+		paths := []string{fakeCodexCatalog(t, tt.first, "invalid"), fakeCodexCatalog(t, tt.second, "invalid")}
+		got, err := selectCodex(t.Context(), paths, t.TempDir(), nil, "model", "high", false)
+		want := paths[0]
+		if tt.wantSecond {
+			want = paths[1]
+		}
+		if err != nil || got.Tool != want {
+			t.Errorf("%s vs %s: selected %+v, %v", tt.first, tt.second, got, err)
+		}
+	}
+}
+
+func TestCodexModelSupportRequiresReadableLevelsForMismatch(t *testing.T) {
+	for _, tt := range []struct{ levels, want string }{
+		{`[]`, "unknown"}, {`[{}]`, "unknown"}, {`[null]`, "unknown"},
+		{`[{"effort":" "},{"effort":"low"}]`, "unknown"},
+		{`[null,{"effort":"low"}]`, "unknown"},
+		{`[null,{"effort":"high"}]`, "supported"},
+		{`[{"effort":42},{"effort":"high"}]`, "supported"},
+		{`[{"effort":"low"}]`, "unsupported"},
+	} {
+		path := fakeCodexCatalog(t, "0.177.4", `{"models":[{"slug":"model","supported_reasoning_levels":`+tt.levels+`}]}`)
+		if got := codexModelSupport(t.Context(), path, t.TempDir(), nil, "model", "high"); got != tt.want {
+			t.Errorf("levels %s: got %q, want %q", tt.levels, got, tt.want)
+		}
+	}
+}
+
+func TestCodexVersionlessWrapperStillAuthenticatesBeforeReviewAndFix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	path := filepath.Join(t.TempDir(), "wrapper")
+	write := func(login string) {
+		t.Helper()
+		script := `#!/bin/sh
+case "$1" in
+  --version) exit 2 ;;
+  login) ` + login + ` ;;
+  exec)
+    while [ "$1" != "--output-last-message" ]; do shift || exit 1; done
+    echo '{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"ok","findings":[],"reviewed_paths":["file"],"omitted_paths":[],"residual_risks":[]}' > "$2" ;;
+  *) exit 3 ;;
+esac
+`
+		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("echo 'Logged in using ChatGPT'")
+	if _, err := selectCodex(t.Context(), []string{path}, t.TempDir(), nil, "model", "high", false); err == nil || !strings.Contains(err.Error(), "--version") || !strings.Contains(err.Error(), "exit status 2") {
+		t.Fatalf("default command hid version failure: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := checkCodex(ctx, "", path, t.TempDir(), nil, "model", "high", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ignored caller cancellation: %v", err)
+	}
+	for _, tt := range []struct{ login, want string }{
+		{"echo 'Logged in using ChatGPT'", ""},
+		{"echo 'Not logged in: private-account' >&2; exit 1", "Not logged in"},
+		{"echo 'private-account' >&2; exit 2", "exit status 2"},
+	} {
+		write(tt.login)
+		cfg := config.Defaults()
+		cfg.Reviewers.Codex.Command, cfg.AutoFix.Command = path, path
+		result := (Codex{Config: cfg.Reviewers.Codex}).Review(t.Context(), Request{WorkDir: t.TempDir(), RunDir: t.TempDir(), Timeout: 5 * time.Second})
+		fix := RunCodexFix(t.Context(), cfg.AutoFix, FixRequest{RepoRoot: t.TempDir(), RecordDir: t.TempDir(), Timeout: 5 * time.Second})
+		if tt.want == "" {
+			if result.Status != "completed" || fix.Status != "completed" || result.Auth != "chatgpt" || fix.Auth != "chatgpt" || result.ToolVersion != "" || fix.ToolVersion != "" {
+				t.Fatalf("versionless wrapper: %+v %+v", result, fix)
+			}
+		} else if result.Status != "incomplete" || fix.Status != "incomplete" || !strings.Contains(result.Error, tt.want) || strings.Contains(result.Error, "private-account") || result.Error != fix.Error {
+			t.Fatalf("unsafe or missing authentication error: %+v %+v", result, fix)
+		}
 	}
 }
