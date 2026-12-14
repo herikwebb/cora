@@ -167,6 +167,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 	var adjudicate bool
 	var strict bool
 	var profiles []string
+	var python string
 	var validationEvidence []string
 	var webEvidence []string
 	var autoFix bool
@@ -219,7 +220,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 						return fmt.Errorf("--%s cannot change an existing auto-fix loop during --resume", name)
 					}
 				}
-				for _, name := range []string{"allow-api-billing", "allow-review-web", "allow-unsafe-checks", "security-sensitive", "adjudicate", "strict", "profile", "web-evidence"} {
+				for _, name := range []string{"allow-api-billing", "allow-review-web", "allow-unsafe-checks", "security-sensitive", "adjudicate", "strict", "profile", "python", "web-evidence"} {
 					if command.Flags().Changed(name) {
 						return fmt.Errorf("--%s cannot change the recorded review policy during --resume", name)
 					}
@@ -361,14 +362,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(profiles) == 0 && len(cfg.Checks) == 0 && cfg.AllowUnsafeChecks {
-				profiles = []string{"auto"}
-			}
-			profiles, err = expandAutoProfiles(ctx, repo, target, profiles)
-			if err != nil {
-				return err
-			}
-			cfg, err = config.ApplyProfiles(cfg, profiles)
+			cfg, _, err = applyValidationProfiles(ctx, repo, target, cfg, profiles, python)
 			if err != nil {
 				return err
 			}
@@ -424,6 +418,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 	command.Flags().BoolVar(&adjudicate, "adjudicate", false, "run a Fable adjudicator when reviewers disagree")
 	command.Flags().BoolVar(&strict, "strict", false, "treat minor findings as blocking and require validation checks")
 	command.Flags().StringSliceVar(&profiles, "profile", nil, "validation profile to run (repeatable; auto detects a built-in profile)")
+	addPythonFlag(command, &python)
 	command.Flags().StringArrayVar(&validationEvidence, "validation-evidence", nil, "import passed external validation evidence bound to this exact diff (repeatable)")
 	command.Flags().StringArrayVar(&webEvidence, "web-evidence", nil, "capture an HTTPS page as immutable untrusted reviewer evidence (repeatable; requires review-web authorization)")
 	command.Flags().BoolVar(&autoFix, "auto-fix", false, "iteratively launch a coding agent and re-review qualifying findings")

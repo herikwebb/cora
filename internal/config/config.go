@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,6 +111,7 @@ type Config struct {
 	AutoFix                      AutoFix             `toml:"auto_fix"`
 	Checks                       []Check             `toml:"checks"`
 	ValidationProfiles           []ValidationProfile `toml:"validation_profiles"`
+	PythonInterpreter            string              `toml:"python_interpreter"`
 	LoadedFiles                  []string            `toml:"-"`
 }
 
@@ -481,6 +483,10 @@ func validateCheck(check Check, location string) error {
 // ApplyProfiles appends trusted named validation profiles. Built-in profiles
 // remain available when a repository has no .cora/config.toml.
 func ApplyProfiles(cfg Config, names []string) (Config, error) {
+	python := cfg.PythonInterpreter
+	if python == "" {
+		python = "python3"
+	}
 	profiles := map[string]ValidationProfile{
 		"go": {
 			Name: "go",
@@ -498,11 +504,15 @@ func ApplyProfiles(cfg Config, names []string) (Config, error) {
 		"python": {
 			Name: "python",
 			Checks: []Check{
-				{Name: "python-test", Command: []string{"python3", "-m", "pytest"}, Timeout: Duration{Duration: 20 * time.Minute}},
+				{Name: "python-test", Command: []string{python, "-m", "pytest"}, Timeout: Duration{Duration: 20 * time.Minute}},
 			},
 		},
 	}
+	usePythonInterpreter := cfg.PythonInterpreter != "" && slices.Contains(names, "python")
 	for _, profile := range cfg.ValidationProfiles {
+		if usePythonInterpreter && profile.Name == "python" {
+			return Config{}, errors.New("cannot set a Python interpreter for a custom python profile")
+		}
 		profiles[profile.Name] = profile
 	}
 	seenChecks := make(map[string]bool, len(cfg.Checks))
@@ -516,6 +526,9 @@ func ApplyProfiles(cfg Config, names []string) (Config, error) {
 		}
 		for _, check := range profile.Checks {
 			if seenChecks[check.Name] {
+				if usePythonInterpreter && check.Name == "python-test" {
+					return Config{}, errors.New("configured python-test check shadows the built-in pytest check")
+				}
 				continue
 			}
 			check.Profile = profile.Name

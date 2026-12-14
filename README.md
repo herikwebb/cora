@@ -132,6 +132,10 @@ reviewed code on your host in a disposable clone; these checks are not sandboxed
 Configured checks also require this authorization. You can instead
 [import passing CI evidence](docs/reference.md#external-validation-evidence).
 
+For [pytest in an existing virtual environment](docs/reference.md#run-pytest-in-a-project-environment),
+add `--python .venv` to `plan` and `review`. Running the check requires the same
+host authorization.
+
 ## Configuration
 
 Defaults work without a configuration file. Use `cora config path` to find
