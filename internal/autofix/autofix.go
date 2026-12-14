@@ -112,6 +112,39 @@ func PrepareResume(ctx context.Context, repo gitx.Repo, loopID string) (ResumePl
 	if err != nil {
 		return ResumePlan{}, fmt.Errorf("resolve paused review run: %w", err)
 	}
+	index := iterationIndex(loop.Iterations, loop.ResumeIteration)
+	if index < 0 || index != len(loop.Iterations)-1 || loop.Iterations[index].ReviewRunID != loop.ResumeReviewRunID {
+		return ResumePlan{}, errors.New("paused review is not the latest recorded auto-fix iteration")
+	}
+	iteration := loop.Iterations[index]
+	if iteration.ReviewScope == "approved-baseline" {
+		// The initial fix may reuse an independent approval. It was never a
+		// child of this loop, so bind it through the recorded baseline instead.
+		if loop.ResumePhase != "fix" || loop.ResumeIteration != 1 || iteration.Fix == nil ||
+			loop.BaselineRunID != reviewRun.ID || iteration.ApprovalBaselineRunID != reviewRun.ID ||
+			loop.InitialDiffHash != current.DiffHash || loop.BaselineDiffHash != current.DiffHash ||
+			iteration.ApprovalBaselineHash != current.DiffHash || iteration.ReviewDiffHash != current.DiffHash ||
+			iteration.FullDiffHash != current.DiffHash {
+			return ResumePlan{}, errors.New("paused fix does not match the initial approved baseline")
+		}
+		approved, err := record.LoadApprovedBaseline(reviewRun)
+		if err != nil {
+			return ResumePlan{}, fmt.Errorf("load paused approval: %w", err)
+		}
+		if approved.Manifest.RunID != reviewRun.ID || approved.Decision.RunID != reviewRun.ID ||
+			!sameTargetLineage(approved.Manifest.Target, current) {
+			return ResumePlan{}, errors.New("paused approval is not bound to the recorded run and exact diff")
+		}
+		compatible, err := approvedBaselineCompatible(ctx, repo, approved, *loop.ReviewPolicy, current)
+		if err != nil {
+			return ResumePlan{}, fmt.Errorf("validate paused approval: %w", err)
+		}
+		if !compatible {
+			return ResumePlan{}, errors.New("paused approval no longer matches the review policy or outstanding findings")
+		}
+		plan.ReviewRun, plan.Decision, plan.Manifest = reviewRun, approved.Decision, approved.Manifest
+		return plan, nil
+	}
 	decision, err := record.LoadDecision(reviewRun)
 	if err != nil {
 		return ResumePlan{}, fmt.Errorf("load paused review decision: %w", err)
@@ -131,10 +164,6 @@ func PrepareResume(ctx context.Context, repo gitx.Repo, loopID string) (ResumePl
 	}
 	if manifest.AutoFixIteration != loop.ResumeIteration {
 		return ResumePlan{}, errors.New("paused review iteration does not match its parent loop")
-	}
-	index := iterationIndex(loop.Iterations, loop.ResumeIteration)
-	if index < 0 || index != len(loop.Iterations)-1 || loop.Iterations[index].ReviewRunID != loop.ResumeReviewRunID {
-		return ResumePlan{}, errors.New("paused review is not the latest recorded auto-fix iteration")
 	}
 	if manifest.Target.BaseSHA != decision.BaseSHA || manifest.Target.HeadSHA != decision.HeadSHA || manifest.Target.DiffHash != decision.DiffHash {
 		return ResumePlan{}, errors.New("paused review manifest and decision target do not match")
@@ -364,7 +393,7 @@ func (r Runner) run(parent context.Context, repo gitx.Repo, initial model.Target
 			loop.BaselineDiffHash = approved.Decision.DiffHash
 			loop.Usage = knownZeroUsage("approved baseline reused without provider execution")
 		} else {
-			_ = record.AppendEvent(loopRecord, map[string]any{"type": "auto_fix.baseline_rejected", "at": time.Now().UTC(), "run_id": approved.Run.ID, "reason": "review policy is not compatible"})
+			_ = record.AppendEvent(loopRecord, map[string]any{"type": "auto_fix.baseline_rejected", "at": time.Now().UTC(), "run_id": approved.Run.ID, "reason": "review policy or unresolved findings no longer match"})
 		}
 	}
 	if err := writeLoop(loopRecord, &loop); err != nil {
@@ -1154,6 +1183,25 @@ func approvedBaselineCompatible(ctx context.Context, repo gitx.Repo, baseline re
 	if !baselineReviewersMatchPolicy(baseline.Manifest.Reviewers, policy) || !baselineChecksMatchPolicy(baseline.Manifest.Checks, policy.Checks) {
 		return false, nil
 	}
+	// An exact patch can have later reviews, including a severity change
+	// under an existing ID. Reusing the old decision skips normal carry-over.
+	open, err := record.New(repo.CommonDir).UnresolvedFindings(baseline.Manifest.Target)
+	if err != nil {
+		return false, err
+	}
+	if len(open) != len(baseline.Decision.Findings) {
+		return false, nil
+	}
+	byID := make(map[string]model.ConsolidatedFinding, len(open))
+	for _, finding := range open {
+		byID[finding.ID] = finding
+	}
+	for _, prior := range baseline.Decision.Findings {
+		now, ok := byID[prior.ID]
+		if !ok || prior.Severity != now.Severity || prior.Claim != now.Claim || prior.File != now.File || prior.Line != now.Line {
+			return false, nil
+		}
+	}
 	changedPaths, err := repo.ChangedPaths(ctx, target)
 	if err != nil {
 		return false, err
@@ -1171,6 +1219,15 @@ func approvedBaselineCompatible(ctx context.Context, repo gitx.Repo, baseline re
 }
 
 func sameReviewPolicy(left, right model.AutoFixReviewPolicy) bool {
+	// Presets can include overrides for providers that will not run. Only
+	// enabled reviewers' model and effort affect the approval baseline.
+	for _, policy := range []*model.AutoFixReviewPolicy{&left, &right} {
+		for _, reviewer := range []*model.AutoFixReviewerPolicy{&policy.Codex, &policy.Claude} {
+			if !reviewer.Enabled {
+				reviewer.Model, reviewer.Effort = "", ""
+			}
+		}
+	}
 	// Older records predate optional Gemini support. Disabled reviewer settings
 	// do not change the approval policy or invalidate those approved baselines.
 	if !left.Gemini.Enabled && !right.Gemini.Enabled {

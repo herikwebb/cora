@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +104,7 @@ type Config struct {
 	BlockingSeverities           []string            `toml:"blocking_severities"`
 	PromptFile                   string              `toml:"prompt_file"`
 	Reviewers                    Reviewers           `toml:"reviewers"`
+	ReviewerPresets              ReviewerPresets     `toml:"reviewer_presets"`
 	Escalation                   Escalation          `toml:"escalation"`
 	CrossExamination             CrossExamination    `toml:"cross_examination"`
 	AutoFix                      AutoFix             `toml:"auto_fix"`
@@ -203,6 +205,8 @@ func LoadPersonal() (Config, error) {
 // revision, then fills derived defaults and validates the effective config.
 func ApplyRepository(cfg Config, source string, contents []byte) (Config, error) {
 	if source != "" {
+		// Resolving a different base must start from the same personal settings.
+		cfg.ReviewerPresets = maps.Clone(cfg.ReviewerPresets)
 		if err := decode(contents, source, &cfg); err != nil {
 			return Config{}, err
 		}
@@ -282,6 +286,14 @@ func (c Config) Validate() error {
 	}
 	if c.QueueTimeout.Duration <= 0 {
 		return errors.New("queue_timeout must be positive")
+	}
+	for name, preset := range c.ReviewerPresets {
+		if name == "" || name != strings.TrimSpace(name) || preset == (ReviewerPreset{}) {
+			return fmt.Errorf("reviewer preset %q requires a name and at least one model or effort", name)
+		}
+		if err := preset.validate("reviewer_presets." + name); err != nil {
+			return err
+		}
 	}
 	enabledReviewers := 0
 	if c.Reviewers.Codex.Enabled {

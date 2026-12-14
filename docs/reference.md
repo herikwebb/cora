@@ -41,6 +41,43 @@ base first.
 Use [`cora plan`](workflows.md#preview-a-review) to inspect the effective target,
 policy, reviewers, and checks without running them.
 
+### Choose reviewers for one run
+
+Use the same options with `review`, `plan`, and `doctor`. For example, preview
+the local CLI choices before reviewing the working tree.
+
+```bash
+cora plan --uncommitted --preflight \
+  --codex-model gpt-6.3-astra --codex-effort ultra \
+  --claude-model claude-opus-5-5 --claude-effort xhigh
+```
+
+To reuse a combination, define a named preset in your personal configuration
+or the trusted repository configuration.
+
+```toml
+[reviewer_presets.deep]
+codex_model = "gpt-6.3-astra"
+codex_effort = "ultra"
+claude_model = "claude-opus-5-5"
+claude_effort = "xhigh"
+```
+
+```bash
+cora doctor --base HEAD --preset deep
+cora review --uncommitted --preset deep
+cora review --base origin/main --preset deep --claude-effort high
+```
+
+If the trusted repository and your personal file define the same preset name,
+the repository's definition replaces the entire personal preset. Each nonempty
+value overrides the corresponding setting for the initial reviewers.
+Individual flags take precedence over the preset, in any order. Use
+`--gemini-model` or `gemini_model` for an enabled Gemini reviewer. Gemini has
+no effort flag. These settings leave reviewer enablement, quorum, targeted
+Claude passes, and the auto-fix coding agent unchanged. Retries and resumed
+loops use the effective settings saved in the original run.
+
 ## Reviewers and authentication
 
 The current adapters invoke installed provider CLIs and reuse their logins;

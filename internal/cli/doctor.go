@@ -85,6 +85,7 @@ func newDoctorCommand(opts *options) *cobra.Command {
 			return nil
 		},
 	}
+	input.ReviewerOptions.addFlags(command)
 	command.Flags().StringVar(&input.Base, "base", "", "also load .cora/config.toml from this trusted Git revision")
 	command.Flags().BoolVar(&input.AllowAPIBilling, "allow-api-billing", false, "allow API-key authentication for the checks")
 	return command

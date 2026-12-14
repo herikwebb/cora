@@ -177,6 +177,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 	var maxTurns int
 	var maxCostUSD float64
 	var agentTimeout time.Duration
+	var reviewers reviewerOptions
 	command := &cobra.Command{
 		Use:   "review",
 		Short: "Review changes independently and evaluate consensus",
@@ -207,6 +208,9 @@ func newReviewCommand(opts *options) *cobra.Command {
 				return errors.New("--allow-review-web has no effect in auto-fix mode")
 			}
 			if resumeAutoFix != "" {
+				if reviewers != (reviewerOptions{}) {
+					return errors.New("reviewer presets and overrides cannot change the recorded review policy during --resume")
+				}
 				if base != "" {
 					return errors.New("--resume uses the recorded base; do not combine it with --base")
 				}
@@ -325,6 +329,9 @@ func newReviewCommand(opts *options) *cobra.Command {
 				AllowAPIBilling: allowAPIBilling, AllowReviewWeb: allowReviewWeb, AllowUnsafeChecks: allowUnsafeChecks,
 				SecuritySensitive: securitySensitive, Adjudicate: adjudicate, Strict: strict,
 			})
+			if err := reviewers.apply(&cfg); err != nil {
+				return err
+			}
 			if until != "" {
 				cfg.AutoFix.Threshold = strings.ToLower(strings.TrimSpace(until))
 			}
@@ -404,6 +411,7 @@ func newReviewCommand(opts *options) *cobra.Command {
 			return nil
 		},
 	}
+	reviewers.addFlags(command)
 	command.Flags().StringVar(&base, "base", "", "base branch or commit")
 	command.Flags().StringVar(&commit, "commit", "", "review one commit")
 	command.Flags().StringVar(&revisionRange, "range", "", "review BASE..HEAD")

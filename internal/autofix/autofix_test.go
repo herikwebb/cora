@@ -1196,3 +1196,103 @@ func gitCommand(t *testing.T, root string, args ...string) {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
 }
+
+func TestReviewerOverridesOnlyInvalidateActiveReviewerBaselines(t *testing.T) {
+	for _, name := range []string{"codex", "claude"} {
+		t.Run(name, func(t *testing.T) {
+			a := config.SnapshotReviewPolicy(config.Defaults())
+			b := a
+			left, right := &a.Codex, &b.Codex
+			if name == "claude" {
+				left, right = &a.Claude, &b.Claude
+			}
+			left.Enabled, right.Enabled = false, false
+			right.Model, right.Effort = "different", "low"
+			if !sameReviewPolicy(a, b) {
+				t.Fatal("overrides for a disabled reviewer invalidated the baseline")
+			}
+			right.Enabled = true
+			if sameReviewPolicy(a, b) {
+				t.Fatal("enabling a reviewer reused a baseline")
+			}
+			left.Enabled = true
+			if sameReviewPolicy(a, b) {
+				t.Fatal("enabled reviewer overrides reused a baseline")
+			}
+		})
+	}
+}
+
+func TestNewerFindingPreventsApprovalReuseWithDisabledReviewerOverride(t *testing.T) {
+	repo, initial := autoFixTestRepo(t)
+	agentPath := filepath.Join(t.TempDir(), "codex")
+	writeAgent(t, agentPath, true)
+	cfg := autoFixConfig(agentPath)
+	cfg.Reviewers.Claude.Enabled = false
+	cfg.MinimumApprovals = 1
+	cfg.AutoFix.Threshold = "major"
+	baseline := writeAutoFixApprovalBaseline(t, repo, initial, cfg)
+	cfg.Reviewers.Claude.Model = "unused-override"
+	newer, err := record.New(repo.CommonDir).Create(time.Now().UTC(), initial.HeadSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := approvedTestDecision(newer.ID, initial)
+	decision.State = model.StateChangesRequested
+	decision.Reviewers = map[string]string{"codex": "request_changes"}
+	decision.Findings = []model.ConsolidatedFinding{{
+		ID: "approved-minor", Severity: "major", File: "app.txt", Line: 2, Claim: "the marker should be clearer", Reviewers: []string{"codex"},
+	}}
+	if err := record.WriteJSON(filepath.Join(newer.Path, "decision.json"), decision); err != nil {
+		t.Fatal(err)
+	}
+	reviewer := &scriptedReviewer{t: t}
+	loop, err := (Runner{Reviewer: reviewer}).Run(context.Background(), repo, initial, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviewer.targets) == 0 || reviewer.targets[0].DiffHash != initial.DiffHash || loop.BaselineRunID == baseline.ID || loop.Iterations[0].ReviewScope != "full" {
+		t.Fatalf("did not re-review the exact target with a newly blocking finding: baseline=%s calls=%d", loop.BaselineRunID, len(reviewer.targets))
+	}
+}
+
+func TestFixQuotaResumeAfterReusingStandaloneApproval(t *testing.T) {
+	repo, initial := autoFixTestRepo(t)
+	agentPath := filepath.Join(t.TempDir(), "codex")
+	writeQuotaThenFixAgent(t, agentPath, filepath.Join(t.TempDir(), "attempted"))
+	cfg := autoFixConfig(agentPath)
+	cfg.Reviewers.Claude.Enabled = false
+	cfg.MinimumApprovals = 1
+	cfg.AutoFix.Threshold = "minor"
+	baseline := writeAutoFixApprovalBaseline(t, repo, initial, cfg)
+	cfg.Reviewers.Claude.Model = "unused-override"
+	reviewer := &deltaAwareReviewer{t: t, initial: initial}
+	runner := Runner{Reviewer: reviewer}
+	ctx := context.Background()
+	paused, err := runner.Run(ctx, repo, initial, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.State != model.StatePaused || paused.ResumePhase != "fix" || paused.ResumeReviewRunID != baseline.ID {
+		t.Fatalf("expected a quota pause after approval reuse: %#v", paused)
+	}
+	run := record.Run{ID: paused.LoopID, Path: paused.RecordPath}
+	paused.Iterations[0].ApprovalBaselineHash = "mismatch"
+	if err := writeLoop(run, &paused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareResume(ctx, repo, paused.LoopID); err == nil {
+		t.Fatal("accepted a mismatched baseline hash")
+	}
+	paused.Iterations[0].ApprovalBaselineHash = initial.DiffHash
+	if err := writeLoop(run, &paused); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := runner.Resume(ctx, repo, paused.LoopID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.State != model.StateApproved || len(resumed.Iterations) != 3 || len(resumed.Iterations[0].FixAttempts) != 2 || reviewer.deltaCalls != 1 || reviewer.fullCalls != 1 {
+		t.Fatalf("approval reuse did not survive a quota pause: %#v", resumed)
+	}
+}
