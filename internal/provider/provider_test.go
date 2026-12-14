@@ -810,7 +810,12 @@ func TestFreshReportsRequireSchemaFields(t *testing.T) {
 			if got, err := read(strings.Replace(valid, `"reassessments":null,`, "", 1)); err == nil || !strings.Contains(err.Error(), "reassessments") || got.Verdict != "" {
 				t.Fatalf("missing reassessments: %+v, %v", got, err)
 			}
-			for _, replacement := range []string{"", `"change_relation":null,`, `"change_relation":"",`} {
+			for _, replacement := range []string{
+				"", `"change_relation":null,`, `"change_relation":"",`,
+				`"CHANGE_RELATION":"regression",`,
+				`"change_relation":"pre_existing","CHANGE_RELATION":"regression",`,
+				`"change_relation":"pre_existing","change_relation":"regression",`,
+			} {
 				report := strings.Replace(valid, `"change_relation":"uncertain",`, replacement, 1)
 				if got, err := read(report); err == nil || !strings.Contains(err.Error(), "change_relation") || got.Verdict != "" {
 					t.Fatalf("invalid change_relation %q: %+v, %v", replacement, got, err)
