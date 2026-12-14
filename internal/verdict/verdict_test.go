@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -235,11 +236,12 @@ func TestEvaluateTreatsMinorAsBlockingWhenPolicyIncludesIt(t *testing.T) {
 func TestCrossExaminationCanDisproveUncorroboratedMajor(t *testing.T) {
 	reporter := completedReview("codex", "request_changes")
 	reporter.Report.Findings = []model.Finding{blockingFinding("C1")}
+	reporter.Report.Findings[0].ChangeRelation = model.ChangeRegression
 	reviewers := []model.ReviewerResult{reporter, completedReview("claude", "approve")}
 	candidate := BlockingCandidates(reviewers)[0]
 	examinations := []model.CrossExamination{{
 		FindingID: candidate.ID, Reviewer: "claude-cross-examination", Status: "completed",
-		Disposition: "disproved", OriginalSeverity: "major", EffectiveSeverity: "note",
+		Disposition: "disproved", OriginalSeverity: "major", EffectiveSeverity: "note", ChangeRelation: model.ChangeUncertain,
 		Rationale: "the validated value is used instead", Reachability: &model.Reachability{
 			Status: "not_demonstrated", Path: []string{"handler.go:20 rejects the value"}, Impact: "the alleged sink is never reached",
 		},
@@ -250,6 +252,21 @@ func TestCrossExaminationCanDisproveUncorroboratedMajor(t *testing.T) {
 	}
 	if len(decision.Findings) != 0 || len(decision.RejectedFindings) != 1 || decision.RejectedFindings[0].Disposition != "disproved" {
 		t.Fatalf("rejected findings = %#v, open = %#v", decision.RejectedFindings, decision.Findings)
+	}
+	if decision.RejectedFindings[0].ChangeRelation != model.ChangeUncertain || reporter.Report.Findings[0].ChangeRelation != model.ChangeRegression {
+		t.Fatalf("disputed regression = %+v, original = %+v", decision.RejectedFindings[0], reporter.Report.Findings[0])
+	}
+}
+
+func TestDisprovalClearsEchoedChangeAttribution(t *testing.T) {
+	for _, relation := range []string{model.ChangeRegression, model.ChangePreExisting} {
+		findings := []model.ConsolidatedFinding{{ID: "F1", ChangeRelation: relation}}
+		exams := []model.CrossExamination{{FindingID: "F1", Status: "completed", Disposition: "disproved", ChangeRelation: relation}}
+		_, rejected, _ := applyCrossExaminations(findings, exams, false)
+		if len(rejected) != 1 || rejected[0].ChangeRelation != model.ChangeUncertain ||
+			findings[0].ChangeRelation != relation || exams[0].ChangeRelation != relation {
+			t.Fatalf("disproved %q attribution = %+v, original = %+v, examination = %+v", relation, rejected, findings, exams)
+		}
 	}
 }
 
@@ -589,4 +606,41 @@ func blockingFinding(id string) model.Finding {
 
 func finalTarget() model.Target {
 	return model.Target{BaseSHA: "base", HeadSHA: "head", DiffHash: "diff", Finalizable: true}
+}
+
+func TestNewDecisionLabelsUnmatchedLegacyFindings(t *testing.T) {
+	carried := []model.ConsolidatedFinding{{ID: "prior", Severity: "minor"}}
+	decision := EvaluateWithCarriedFindings("run", finalTarget(), []model.ReviewerResult{completedReview("codex", "approve")},
+		nil, []string{"major"}, 1, nil, carried, time.Now())
+	contents, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(contents), `"change_relation":"uncertain"`) != 2 || carried[0].ChangeRelation != "" {
+		t.Fatalf("new decision or historical finding lost its expected attribution: %s, %+v", contents, carried)
+	}
+}
+
+func TestChangeRelationNeedsAgreementAndPreservesApprovalPolicy(t *testing.T) {
+	for _, tc := range []struct{ first, second, want string }{
+		{"regression", "regression", "regression"},
+		{"pre_existing", "pre_existing", "pre_existing"},
+		{"regression", "pre_existing", "uncertain"},
+		{"uncertain", "regression", "uncertain"},
+		{"", "", "uncertain"},
+	} {
+		first, second := completedReview("codex", "approve"), completedReview("claude", "approve")
+		a, b := blockingFinding("A"), blockingFinding("B")
+		a.ChangeRelation, b.ChangeRelation = tc.first, tc.second
+		a.Confidence, b.Confidence = .99, .55
+		first.Report.Findings, second.Report.Findings = []model.Finding{a}, []model.Finding{b}
+		decision := Evaluate("run", finalTarget(), []model.ReviewerResult{first, second}, nil, []string{"blocker", "major"}, 2, time.Now())
+		if decision.State != model.StateChangesRequested || len(decision.Findings) != 1 || decision.Findings[0].ChangeRelation != tc.want {
+			t.Fatalf("%+v: got %+v", tc, decision)
+		}
+		carried := mergeCarriedFindings(consolidateFindings([]findingWithReviewer{{"codex", a}}), consolidateFindings([]findingWithReviewer{{"claude", b}}))
+		if len(carried) != 1 || carried[0].ChangeRelation != tc.want {
+			t.Fatalf("%+v: carried = %+v", tc, carried)
+		}
+	}
 }

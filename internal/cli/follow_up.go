@@ -119,9 +119,21 @@ func printFollowUp(w io.Writer, report *model.FollowUpReport) {
 			}
 		}
 	}
-	fmt.Fprintf(w, "  Newly reported (%d)\n", len(report.New))
+	groups := make(map[string][]model.ConsolidatedFinding)
 	for _, f := range report.New {
-		fmt.Fprintf(w, "    %s %s:%d %s\n", f.ID, f.File, f.Line, f.Claim)
+		label := changeRelationLabel(f.ChangeRelation)
+		groups[label] = append(groups[label], f)
+	}
+	for _, group := range []struct{ name, label string }{
+		{"Newly reported regressions", "regression"},
+		{"Newly discovered pre-existing issues", "pre-existing"},
+		{"New findings with uncertain origin", "uncertain"},
+	} {
+		items := groups[group.label]
+		fmt.Fprintf(w, "  %s (%d)\n", group.name, len(items))
+		for _, f := range items {
+			fmt.Fprintf(w, "    %s %s:%d %s\n", f.ID, f.File, f.Line, f.Claim)
+		}
 	}
 	fmt.Fprintf(w, "  Accepted design decisions (%d)\n", len(report.AcceptedDesigns))
 	for _, d := range report.AcceptedDesigns {

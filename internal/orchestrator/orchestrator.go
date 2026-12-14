@@ -1948,7 +1948,8 @@ func normalizeCrossExaminations(candidates []model.ConsolidatedFinding, results 
 		}
 		examination := model.CrossExamination{
 			FindingID: candidate.ID, Reviewer: result.Reviewer, Status: "completed",
-			Disposition: finding.Disposition, OriginalSeverity: candidate.Severity,
+			ChangeRelation: finding.ChangeRelation,
+			Disposition:    finding.Disposition, OriginalSeverity: candidate.Severity,
 			EffectiveSeverity: finding.Severity, Rationale: finding.Evidence, Reachability: finding.Reachability,
 		}
 		if err := validateCrossExamination(examination); err != nil {

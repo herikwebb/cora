@@ -31,6 +31,7 @@
           "id",
           "severity",
           "confidence",
+          "change_relation",
           "file",
           "line",
           "claim",
@@ -46,6 +47,11 @@
             "enum": ["blocker", "major", "minor", "note"]
           },
           "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "change_relation": {
+            "description": "Compare the same behavior at the base and in the target. Cite the comparison in evidence. If the comparison cannot be made, use uncertain.",
+            "type": "string",
+            "enum": ["regression", "pre_existing", "uncertain"]
+          },
           "file": { "type": "string" },
           "line": { "type": "integer", "minimum": 0 },
           "claim": { "type": "string" },

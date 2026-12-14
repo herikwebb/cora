@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -478,7 +480,7 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 	result.ExitCode = processResult.ExitCode
 	parsed, parseErr := readClaudeOutput(rawPath, result.Model)
 	applyTelemetry(&result, parsed.Telemetry)
-	inspectionError := claudeInspectionError(processResult, parseErr, parsed.Report, result.Reviewer, request.Target, rawPath, stderrPath)
+	inspectionError := claudeInspectionError(processResult, parseErr, parsed.Report, result.Reviewer, request.Target, stderrPath)
 	if inspectionError == nil {
 		report := parsed.Report
 		attachTarget(&report, result.Reviewer, request.Target)
@@ -534,7 +536,7 @@ func (c Claude) Review(parent context.Context, request Request) model.ReviewerRe
 				}
 			}
 			if finalResult.Err != nil {
-				result.Error = "Claude finalization failed after the inspection reserve: " + claudeFailure(rawPath, stderrPath, finalResult.Err)
+				result.Error = "Claude finalization failed after the inspection reserve: " + claudeFailure(finalParseErr, stderrPath, finalResult.Err)
 			} else {
 				result.Error = "parse Claude reserved-turn finalization: " + finalParseErr.Error()
 			}
@@ -623,9 +625,9 @@ func claudeReviewArgs(cfg config.Reviewer, request Request, schema []byte, _ str
 	return args
 }
 
-func claudeInspectionError(processResult processx.Result, parseErr error, report model.ReviewReport, reviewer string, target model.Target, rawPath, stderrPath string) error {
+func claudeInspectionError(processResult processx.Result, parseErr error, report model.ReviewReport, reviewer string, target model.Target, stderrPath string) error {
 	if processResult.Err != nil {
-		return errors.New("Claude review failed: " + claudeFailure(rawPath, stderrPath, processResult.Err))
+		return errors.New("Claude review failed: " + claudeFailure(parseErr, stderrPath, processResult.Err))
 	}
 	if parseErr != nil {
 		return fmt.Errorf("parse Claude report: %w", parseErr)
@@ -674,7 +676,20 @@ Inspection evidence:
 // an omitted path would otherwise let finalization strengthen an incomplete or
 // request-changes result into an approval.
 func validateClaudeFinalization(candidate, finalized model.ReviewReport) error {
-	if !reflect.DeepEqual(candidate, finalized) {
+	// Finding.MarshalJSON supplies "uncertain" for missing checkpoint labels.
+	// Compare those same defaults without changing the original evidence.
+	normalized := func(report model.ReviewReport) model.ReviewReport {
+		if len(report.Reassessments) == 0 {
+			report.Reassessments = nil
+		}
+		report.Findings = slices.Clone(report.Findings)
+		for i := range report.Findings {
+			f := &report.Findings[i]
+			f.ChangeRelation = cmp.Or(f.ChangeRelation, model.ChangeUncertain)
+		}
+		return report
+	}
+	if !reflect.DeepEqual(normalized(candidate), normalized(finalized)) {
 		return errors.New("finalizer changed the preserved inspection report")
 	}
 	return nil
@@ -1165,7 +1180,10 @@ func readClaudeOutput(path, fallbackModel string) (claudeOutput, error) {
 		Errors           []string        `json:"errors"`
 	}
 	telemetry := claudeTelemetry(contents, fallbackModel)
-	if err := json.Unmarshal(contents, &envelope); err == nil && (envelope.Type != "" || envelope.IsError || len(envelope.StructuredOutput) > 0 || envelope.Result != "") {
+	if err := json.Unmarshal(contents, &envelope); err != nil {
+		return claudeOutput{Telemetry: telemetry}, err
+	}
+	if envelope.Type != "" || envelope.IsError || len(envelope.StructuredOutput) > 0 || envelope.Result != "" {
 		var report model.ReviewReport
 		var reportErr error
 		if len(envelope.StructuredOutput) > 0 && string(envelope.StructuredOutput) != "null" {
@@ -1539,9 +1557,12 @@ func fileStem(name string) string {
 	return strings.Trim(stem.String(), "-")
 }
 
-func claudeFailure(rawPath, stderrPath string, processErr error) string {
-	if _, err := readClaudeReport(rawPath); err != nil && !errors.Is(err, os.ErrNotExist) && err.Error() != "unexpected end of JSON input" {
-		return err.Error()
+func claudeFailure(parseErr error, stderrPath string, processErr error) string {
+	// A failing CLI can leave stdout empty or truncated while reporting a
+	// quota reset on stderr. Preserve a complete error envelope when present.
+	var syntax *json.SyntaxError
+	if parseErr != nil && !errors.Is(parseErr, os.ErrNotExist) && !errors.As(parseErr, &syntax) {
+		return parseErr.Error()
 	}
 	return stderrFailure(stderrPath, processErr)
 }
@@ -1562,16 +1583,27 @@ func readReport(path string) (model.ReviewReport, error) {
 // Fresh responses must include the nullable key. Saved reports and recovery
 // checkpoints may predate it and use the ordinary model decoder.
 func decodeFreshReport(contents []byte) (model.ReviewReport, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(contents, &fields); err != nil {
+	fields, err := requiredReportFields(contents, "review report", "reassessments", "findings")
+	if err != nil {
 		return model.ReviewReport{}, err
 	}
-	if _, ok := fields["reassessments"]; !ok {
-		return model.ReviewReport{}, errors.New("review report is missing reassessments")
+	var findings []json.RawMessage
+	if err := json.Unmarshal(fields["findings"], &findings); err != nil {
+		return model.ReviewReport{}, fmt.Errorf("invalid findings: %w", err)
+	}
+	for i, finding := range findings {
+		if _, err := requiredReportFields(finding, fmt.Sprintf("finding %d", i), "change_relation"); err != nil {
+			return model.ReviewReport{}, err
+		}
 	}
 	var report model.ReviewReport
 	if err := json.Unmarshal(contents, &report); err != nil {
 		return model.ReviewReport{}, err
+	}
+	for i, finding := range report.Findings {
+		if finding.ChangeRelation == "" {
+			return model.ReviewReport{}, fmt.Errorf("finding %d requires change_relation", i)
+		}
 	}
 	return report, nil
 }
@@ -1608,6 +1640,12 @@ func validateReport(report model.ReviewReport) error {
 		case "blocker", "major", "minor", "note":
 		default:
 			return fmt.Errorf("finding %d has invalid severity %q", i, finding.Severity)
+		}
+		switch finding.ChangeRelation {
+		case "", model.ChangeRegression, model.ChangePreExisting, model.ChangeUncertain:
+			// Reports created before change attribution have no classification.
+		default:
+			return fmt.Errorf("finding %d has invalid change relation %q", i, finding.ChangeRelation)
 		}
 		if finding.Confidence < 0 || finding.Confidence > 1 {
 			return fmt.Errorf("finding %d has invalid confidence", i)

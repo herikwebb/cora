@@ -362,6 +362,11 @@ func TestRunnerWithSubscriptionBackedCLIAdapters(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "must-not-reach-reviewer")
 
 	cfg := config.Defaults()
+	const customPrompt = "Check compatibility with earlier clients."
+	cfg.PromptFile = filepath.Join(binDir, "review.md")
+	if err := os.WriteFile(cfg.PromptFile, []byte(customPrompt), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.Reviewers.Codex.Command = codexPath
 	cfg.Reviewers.Claude.Command = claudePath
 	cfg.ReviewerTimeout.Duration = 5 * time.Second
@@ -440,6 +445,18 @@ func TestRunnerWithSubscriptionBackedCLIAdapters(t *testing.T) {
 	wantPolicy := reviewerSecurityPolicy + "\n\n" + coraassets.ReviewWritingRules + "\n"
 	if string(policyContents) != wantPolicy || manifest.PolicyHash != hashBytes(policyContents) {
 		t.Fatalf("recorded policy does not include the shared writing rules with a matching hash")
+	}
+	promptContents, err := os.ReadFile(filepath.Join(latest.Path, "prompt.md"))
+	if err != nil || !bytes.Contains(promptContents, []byte(customPrompt)) || manifest.PromptHash != hashBytes(promptContents) {
+		t.Fatalf("custom prompt or its recorded hash differs: %v", err)
+	}
+	for _, rule := range []string{
+		"change_relation", "regression", "pre_existing", "uncertain", "worsens it",
+		"independently of the patch", "cannot establish a regression",
+	} {
+		if !bytes.Contains(policyContents, []byte(rule)) {
+			t.Errorf("shared reviewer policy for custom prompt is missing %q", rule)
+		}
 	}
 	wantReviewPolicy := config.SnapshotReviewPolicy(cfg)
 	if manifest.ReviewPolicy == nil || !reflect.DeepEqual(*manifest.ReviewPolicy, wantReviewPolicy) {
@@ -1645,6 +1662,39 @@ func TestNormalizeCrossExaminationsDemotesExactCandidate(t *testing.T) {
 	}
 }
 
+func TestCrossExaminerDisagreementReachesDecisionAndFollowUp(t *testing.T) {
+	for _, tc := range []struct{ disposition, severity string }{{"confirmed", "major"}, {"demoted", "minor"}} {
+		initial := model.Finding{
+			ID: "F1", Severity: "major", File: "app.go", Line: 42, Claim: "Input rejected", ChangeRelation: model.ChangeRegression,
+			Reachability: &model.Reachability{Status: model.ReachabilityDemonstrated, Trigger: "input", Path: []string{"check"}, Impact: "rejection"},
+		}
+		reviewers := []model.ReviewerResult{{
+			Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+				Verdict: "request_changes", ContextComplete: true, Findings: []model.Finding{initial},
+			},
+		}}
+		candidates := verdict.BlockingCandidates(reviewers)
+		examined := initial
+		examined.ID, examined.Severity = candidates[0].ID, tc.severity
+		examined.ChangeRelation, examined.Disposition = model.ChangePreExisting, tc.disposition
+		results := []model.ReviewerResult{{
+			Reviewer: "claude-cross-examination", Status: "completed",
+			Report: &model.ReviewReport{ContextComplete: true, Findings: []model.Finding{examined}},
+		}}
+		checks := normalizeCrossExaminations(candidates, results)
+		if len(checks) != 1 || checks[0].ChangeRelation != model.ChangePreExisting || checks[0].Status != "completed" {
+			t.Fatalf("lost examiner attribution: %+v", checks)
+		}
+		decision := verdict.EvaluateWithCrossExaminations("run", model.Target{Finalizable: true}, reviewers, nil, []string{"major"}, 1, checks, time.Now())
+		comparison := verdict.CompareFollowUp(&model.FollowUpContext{}, decision.Findings, reviewers)
+		for _, list := range [][]model.ConsolidatedFinding{decision.Findings, decision.CarryForwardFindings, comparison.New} {
+			if len(list) != 1 || list[0].ChangeRelation != model.ChangeUncertain || list[0].Severity != tc.severity {
+				t.Fatalf("%s produced %+v", tc.disposition, list)
+			}
+		}
+	}
+}
+
 func TestNormalizeCrossExaminationsRejectsMismatchedCandidate(t *testing.T) {
 	candidates := []model.ConsolidatedFinding{{ID: "cora-123", Severity: "major"}}
 	results := []model.ReviewerResult{{
@@ -2141,7 +2191,7 @@ if [ "$model" = "fable" ]; then resolved="claude-fable-5"; fi
 printf '%s\n' '{"type":"result","is_error":false,"num_turns":2,"total_cost_usd":0.02,"resolved_model":"'"$resolved"'","usage":{"input_tokens":700,"output_tokens":100,"thinking_tokens":80},"structured_output":` + validReport + `}'
 `
 
-const disputingReport = `{"schema_version":"1","verdict":"request_changes","context_complete":true,"summary":"changes needed","findings":[{"id":"major-1","severity":"major","confidence":0.95,"file":"app.txt","line":2,"claim":"The feature is disputed","evidence":"The fixture intentionally disagrees","suggested_fix":"Resolve the dispute","reachability":{"status":"demonstrated","trigger":"the feature input is accepted","path":["app.txt:2 applies the feature behavior"],"impact":"the disputed behavior is observable","preconditions":["the feature is enabled"]}}],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}`
+const disputingReport = `{"schema_version":"1","verdict":"request_changes","context_complete":true,"summary":"changes needed","findings":[{"id":"major-1","severity":"major","change_relation":"uncertain","confidence":0.95,"file":"app.txt","line":2,"claim":"The feature is disputed","evidence":"The fixture intentionally disagrees","suggested_fix":"Resolve the dispute","reachability":{"status":"demonstrated","trigger":"the feature input is accepted","path":["app.txt:2 applies the feature behavior"],"impact":"the disputed behavior is observable","preconditions":["the feature is enabled"]}}],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}`
 
 const fakeDisputingCodexScript = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli test"; exit 0; fi
@@ -2206,7 +2256,7 @@ if [ "$model" != "fable" ]; then
   echo "unexpected Claude model: $model" >&2
   exit 21
 fi
-printf '%s\n' '{"type":"result","is_error":false,"num_turns":2,"total_cost_usd":0.02,"resolved_model":"claude-fable-5","usage":{"input_tokens":700,"output_tokens":100,"thinking_tokens":80},"structured_output":{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"the alleged path is unreachable","findings":[{"id":"__CANDIDATE_ID__","severity":"note","confidence":0.99,"file":"app.txt","line":2,"claim":"The alleged path is unreachable","evidence":"The consumer replaces the value before use","suggested_fix":"No blocking change is required","disposition":"disproved","reachability":{"status":"not_demonstrated","trigger":"the feature input is accepted","path":["app.txt:2 is normalized before consumption"],"impact":"the alleged behavior cannot occur","preconditions":[]}}],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}}'
+printf '%s\n' '{"type":"result","is_error":false,"num_turns":2,"total_cost_usd":0.02,"resolved_model":"claude-fable-5","usage":{"input_tokens":700,"output_tokens":100,"thinking_tokens":80},"structured_output":{"schema_version":"1","verdict":"approve","context_complete":true,"summary":"the alleged path is unreachable","findings":[{"id":"__CANDIDATE_ID__","severity":"note","change_relation":"uncertain","confidence":0.99,"file":"app.txt","line":2,"claim":"The alleged path is unreachable","evidence":"The consumer replaces the value before use","suggested_fix":"No blocking change is required","disposition":"disproved","reachability":{"status":"not_demonstrated","trigger":"the feature input is accepted","path":["app.txt:2 is normalized before consumption"],"impact":"the alleged behavior cannot occur","preconditions":[]}}],"reassessments":null,"reviewed_paths":["app.txt"],"omitted_paths":[],"residual_risks":[]}}'
 `
 	return strings.ReplaceAll(script, "__CANDIDATE_ID__", candidateID)
 }

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"encoding/json"
 	"time"
 )
@@ -28,17 +29,24 @@ type Target struct {
 	Finalizable         bool   `json:"finalizable"`
 }
 
+const (
+	ChangeRegression  = "regression"
+	ChangePreExisting = "pre_existing"
+	ChangeUncertain   = "uncertain"
+)
+
 type Finding struct {
-	ID           string        `json:"id"`
-	Severity     string        `json:"severity"`
-	Confidence   float64       `json:"confidence"`
-	File         string        `json:"file"`
-	Line         int           `json:"line"`
-	Claim        string        `json:"claim"`
-	Evidence     string        `json:"evidence"`
-	SuggestedFix string        `json:"suggested_fix"`
-	Disposition  string        `json:"disposition,omitempty"`
-	Reachability *Reachability `json:"reachability,omitempty"`
+	ID             string        `json:"id"`
+	Severity       string        `json:"severity"`
+	Confidence     float64       `json:"confidence"`
+	ChangeRelation string        `json:"change_relation"`
+	File           string        `json:"file"`
+	Line           int           `json:"line"`
+	Claim          string        `json:"claim"`
+	Evidence       string        `json:"evidence"`
+	SuggestedFix   string        `json:"suggested_fix"`
+	Disposition    string        `json:"disposition,omitempty"`
+	Reachability   *Reachability `json:"reachability,omitempty"`
 }
 
 // MarshalJSON keeps normalized reports compatible with the provider schema:
@@ -51,20 +59,22 @@ func (f Finding) MarshalJSON() ([]byte, error) {
 		disposition = &value
 	}
 	type wireFinding struct {
-		ID           string        `json:"id"`
-		Severity     string        `json:"severity"`
-		Confidence   float64       `json:"confidence"`
-		File         string        `json:"file"`
-		Line         int           `json:"line"`
-		Claim        string        `json:"claim"`
-		Evidence     string        `json:"evidence"`
-		SuggestedFix string        `json:"suggested_fix"`
-		Disposition  *string       `json:"disposition"`
-		Reachability *Reachability `json:"reachability"`
+		ID             string        `json:"id"`
+		Severity       string        `json:"severity"`
+		Confidence     float64       `json:"confidence"`
+		ChangeRelation string        `json:"change_relation"`
+		File           string        `json:"file"`
+		Line           int           `json:"line"`
+		Claim          string        `json:"claim"`
+		Evidence       string        `json:"evidence"`
+		SuggestedFix   string        `json:"suggested_fix"`
+		Disposition    *string       `json:"disposition"`
+		Reachability   *Reachability `json:"reachability"`
 	}
 	return json.Marshal(wireFinding{
 		ID: f.ID, Severity: f.Severity, Confidence: f.Confidence, File: f.File,
-		Line: f.Line, Claim: f.Claim, Evidence: f.Evidence, SuggestedFix: f.SuggestedFix,
+		ChangeRelation: cmp.Or(f.ChangeRelation, ChangeUncertain),
+		Line:           f.Line, Claim: f.Claim, Evidence: f.Evidence, SuggestedFix: f.SuggestedFix,
 		Disposition: disposition, Reachability: f.Reachability,
 	})
 }
@@ -96,6 +106,7 @@ func ValidReachabilityStatus(status string) bool {
 }
 
 type ConsolidatedFinding struct {
+	ChangeRelation       string        `json:"change_relation,omitempty"`
 	ID                   string        `json:"id"`
 	Severity             string        `json:"severity"`
 	Confidence           float64       `json:"confidence"`
@@ -116,6 +127,7 @@ type ConsolidatedFinding struct {
 
 type CrossExamination struct {
 	FindingID         string        `json:"finding_id"`
+	ChangeRelation    string        `json:"change_relation,omitempty"`
 	Reviewer          string        `json:"reviewer"`
 	Status            string        `json:"status"`
 	Disposition       string        `json:"disposition,omitempty"`
