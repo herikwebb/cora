@@ -152,6 +152,12 @@ enabled = false
 	if err == nil || commandErrorExitCode(err, &bytes.Buffer{}) != 10 || json.Unmarshal([]byte(out), &report) != nil || report.Ready || len(report.Checks) != 1 || report.Checks[0].ModelSupport != "unsupported" || !containsSubstring(report.BlockingIssues, "ultra") {
 		t.Fatalf("mismatch = %s, %v", out, err)
 	}
+	out, err = runDoctorCLI(t, "doctor", "--json", "--codex-effort", "high", "--allow-api-billing")
+	var overridden doctorReport
+	if err != nil || json.Unmarshal([]byte(out), &overridden) != nil || !overridden.Ready || len(overridden.Checks) != 1 ||
+		overridden.Checks[0].ModelSupport != "supported" || overridden.Checks[0].Effort != "high" {
+		t.Fatalf("doctor did not probe the one-run override: %s, %v", out, err)
+	}
 	writeCLIFile(t, personal, strings.Replace(settings, "ultra", "high", 1))
 	if out, err := runDoctorCLI(t, "doctor"); err == nil || !strings.Contains(out, "BLOCKED:") || !strings.Contains(out, "API billing") {
 		t.Fatalf("default billing policy = %q, %v", out, err)

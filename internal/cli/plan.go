@@ -18,6 +18,7 @@ import (
 )
 
 type planOptions struct {
+	ReviewerOptions    reviewerOptions
 	Preflight          bool
 	Base               string
 	Commit             string
@@ -181,6 +182,7 @@ func newPlanCommand(opts *options) *cobra.Command {
 			return nil
 		},
 	}
+	input.ReviewerOptions.addFlags(command)
 	command.Flags().StringVar(&input.Base, "base", "", "base branch or commit")
 	command.Flags().StringVar(&input.Commit, "commit", "", "plan review of one commit")
 	command.Flags().StringVar(&input.Range, "range", "", "plan review of BASE..HEAD")
@@ -320,6 +322,9 @@ func buildReviewPlan(ctx context.Context, repo gitx.Repo, personal config.Config
 }
 
 func applyPlanOverrides(cfg *config.Config, input planOptions) error {
+	if err := input.ReviewerOptions.apply(cfg); err != nil {
+		return err
+	}
 	applyReviewPolicyOverrides(cfg, reviewPolicyOverrides{
 		AllowAPIBilling: input.AllowAPIBilling, AllowReviewWeb: input.AllowReviewWeb, AllowUnsafeChecks: input.AllowUnsafeChecks,
 		SecuritySensitive: input.SecuritySensitive, Adjudicate: input.Adjudicate, Strict: input.Strict,
