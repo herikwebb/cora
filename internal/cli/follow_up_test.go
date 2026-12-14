@@ -232,6 +232,54 @@ cat > "$2" <<'REPORT'
 	}
 }
 
+func TestFollowUpKeepsDistinctIssuesAtReusedLocations(t *testing.T) {
+	first := model.Decision{RunID: "first", Findings: []model.ConsolidatedFinding{
+		{ID: "read", File: "app.go", Line: 10, Claim: "Missing timeout"},
+		{ID: "write", File: "app.go", Line: 100, Claim: "Missing timeout"},
+	}}
+	moved := first.Findings[0]
+	moved.SourceIDs = []string{"write"}
+	for _, choice := range [][]string{nil, {"read=Keep read behavior"}, {"write=Keep write behavior"}} {
+		history, err := followUpContext(first, choice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := model.Decision{RunID: "second", Findings: []model.ConsolidatedFinding{moved}}
+		second.FollowUp = verdict.CompareFollowUp(history, second.Findings, nil)
+		next, err := followUpContext(second, nil)
+		if err != nil || len(next.Findings) == 0 || next.Findings[0].ID != "write" || second.Findings[0].ID != "read" ||
+			len(second.FollowUp.Unresolved) != 1 || second.FollowUp.Unresolved[0].CurrentID != "read" {
+			t.Fatalf("moved finding lost its identity or decision link: %+v, %+v, %v", next, second, err)
+		}
+		var output bytes.Buffer
+		printFollowUp(&output, second.FollowUp)
+		if !strings.Contains(output.String(), "current finding read, use write") {
+			t.Fatalf("missing comparison ID in %s", output.String())
+		}
+		if len(choice) > 0 {
+			accepted := next.AcceptedDesigns[0]
+			if accepted.AppliesTo("read") == accepted.AppliesTo("write") {
+				t.Fatalf("design applies to both issues: %+v", accepted)
+			}
+			other := "read"
+			if accepted.AppliesTo(other) {
+				other = "write"
+			}
+			silent := verdict.CompareFollowUp(next, nil, nil)
+			if !slices.ContainsFunc(silent.Unverified, func(entry model.FindingComparison) bool { return entry.Previous.ID == other }) {
+				t.Fatalf("choice hid a separate issue: %+v", silent)
+			}
+			continue
+		}
+		third := verdict.CompareFollowUp(next, nil, []model.ReviewerResult{{Reviewer: "codex", Status: "completed", Report: &model.ReviewReport{
+			Verdict: "approve", ContextComplete: true, Reassessments: []model.Reassessment{{FindingID: "read", Status: "resolved", Evidence: "Read timeout added"}},
+		}}})
+		if len(third.Resolved) != 1 || third.Resolved[0].Previous.ID != "read" || len(third.Unverified) != 1 || third.Unverified[0].Previous.ID != "write" {
+			t.Fatalf("one answer resolved two concerns: %+v", third)
+		}
+	}
+}
+
 func TestFollowUpCarriesUnverifiedAndAcceptedDecisions(t *testing.T) {
 	decision := model.Decision{RunID: "previous", FollowUp: &model.FollowUpReport{
 		Unverified:      []model.FindingComparison{{Previous: model.ConsolidatedFinding{ID: "a"}}},

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -23,6 +24,7 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 		Unverified: []model.FindingComparison{}, New: []model.ConsolidatedFinding{},
 	}
 	links, matched := matchFollowUp(prior.Findings, current)
+	report.ComparisonIDs = comparisonIDs(prior, current, links)
 	for _, old := range prior.Findings {
 		assessments, allResolved := FollowUpAssessments(old.ID, reviewers)
 		entry := model.FindingComparison{Previous: old, Assessments: assessments}
@@ -35,7 +37,8 @@ func CompareFollowUp(prior *model.FollowUpContext, current []model.ConsolidatedF
 				if decision.AppliesTo(old.ID) {
 					updated := &report.AcceptedDesigns[i]
 					updated.LinkedIDs = slices.Clone(updated.LinkedIDs)
-					for _, id := range ids {
+					for _, currentID := range ids {
+						id := report.ComparisonID(currentID)
 						if !updated.AppliesTo(id) {
 							updated.LinkedIDs = append(updated.LinkedIDs, id)
 						}
@@ -108,6 +111,45 @@ func FollowUpAssessments(id string, reviewers []model.ReviewerResult) (map[strin
 		}
 	}
 	return assessments, allResolved
+}
+
+// A location may now hold a different concern. Reserve prior identities for
+// their own rechecks and design choices, without renaming consensus findings.
+func comparisonIDs(prior *model.FollowUpContext, current []model.ConsolidatedFinding, links map[string][]string) map[string]string {
+	reserved, used := make(map[string]bool), make(map[string]bool)
+	for _, old := range prior.Findings {
+		reserved[old.ID] = true
+	}
+	for _, decision := range prior.AcceptedDesigns {
+		reserved[decision.FindingID] = true
+		for _, id := range decision.LinkedIDs {
+			reserved[id] = true
+		}
+	}
+	for _, f := range current {
+		used[f.ID] = true
+	}
+	aliases := make(map[string]string)
+	for _, f := range current {
+		if !reserved[f.ID] || slices.Contains(links[f.ID], f.ID) {
+			continue
+		}
+		// Keep the original comparison ID for a simple move where possible.
+		var id string
+		for _, old := range prior.Findings {
+			if ids := links[old.ID]; len(ids) == 1 && ids[0] == f.ID && !used[old.ID] {
+				id = old.ID
+				break
+			}
+		}
+		for n := 2; id == ""; n++ {
+			if candidate := fmt.Sprintf("%s-%d", f.ID, n); !reserved[candidate] && !used[candidate] {
+				id = candidate
+			}
+		}
+		aliases[f.ID], used[id] = id, true
+	}
+	return aliases
 }
 
 // Link every explicit reference before trying to infer line moves. Different

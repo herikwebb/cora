@@ -38,6 +38,7 @@ type FindingComparison struct {
 }
 
 type FollowUpReport struct {
+	ComparisonIDs    map[string]string     `json:"comparison_ids,omitempty"`
 	RunID            string                `json:"run_id"`
 	ReassessmentHash string                `json:"reassessments_sha256,omitempty"`
 	Resolved         []FindingComparison   `json:"resolved"`
@@ -45,4 +46,13 @@ type FollowUpReport struct {
 	Unverified       []FindingComparison   `json:"unverified"`
 	New              []ConsolidatedFinding `json:"new"`
 	AcceptedDesigns  []DesignDecision      `json:"accepted_designs"`
+}
+
+// ComparisonID keeps a current decision's location-based ID separate from
+// the ID reviewers should use to recheck that issue on the next follow-up.
+func (r *FollowUpReport) ComparisonID(id string) string {
+	if alias := r.ComparisonIDs[id]; alias != "" {
+		return alias
+	}
+	return id
 }

@@ -117,8 +117,10 @@ uncertainty stay **unverified** for the next follow-up. A newly reported
 finding may have existed before the earlier review.
 
 To record an intentional design choice, find its CORA finding ID in
-`cora show` and explain why the behavior is intentional. Repeat the flag for
-additional choices.
+`cora show` and explain why the behavior is intentional. When a different
+issue takes over an old location, the report identifies which ID to use in
+the next follow-up. The JSON field `follow_up.comparison_ids` maps each
+affected current finding to that ID. Repeat the flag for additional choices.
 
 ```bash
 cora review --follow-up latest --accept-design 'cora-abc123def456=Keep the old field name for existing clients'
