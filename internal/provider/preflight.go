@@ -35,7 +35,7 @@ func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, 
 	defer func() {
 		err = errors.Join(err, processx.RemoveAllWritable(dir))
 	}()
-	env := processx.ReviewerWorkspaceEnvironment(allowAPIBilling, dir)
+	env := reviewerEnvironment(repoRoot, allowAPIBilling, dir)
 	switch name {
 	case "codex":
 		return checkCodex(ctx, repoRoot, cfg.Command, dir, env, cfg.Model, cfg.Effort, allowAPIBilling)
@@ -54,7 +54,7 @@ func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, 
 		if err := os.Mkdir(empty, 0o700); err != nil {
 			return status, err
 		}
-		workspace, env, _, auth, err := prepareGeminiSession(dir, cfg, Request{WorkDir: empty, AllowAPIBilling: allowAPIBilling})
+		workspace, env, _, auth, err := prepareGeminiSession(dir, cfg, Request{RepoRoot: repoRoot, WorkDir: empty, AllowAPIBilling: allowAPIBilling})
 		if err != nil {
 			return status, err
 		}
@@ -64,6 +64,31 @@ func Preflight(ctx context.Context, repoRoot, name string, cfg config.Reviewer, 
 	default:
 		return status, fmt.Errorf("unknown provider %q", name)
 	}
+}
+
+// A trusted external wrapper can still invoke a checkout-provided interpreter
+// via /usr/bin/env. Filter only provider processes, including their probes.
+func reviewerEnvironment(repoRoot string, allowAPIBilling bool, runtimeDir string) []string {
+	env := processx.ReviewerWorkspaceEnvironment(allowAPIBilling, runtimeDir)
+	for i, entry := range env {
+		path, ok := strings.CutPrefix(entry, "PATH=")
+		if !ok {
+			continue
+		}
+		var safe []string
+		for _, dir := range filepath.SplitList(path) {
+			if !filepath.IsAbs(dir) || (repoRoot != "" && checkReviewerLocation(repoRoot, dir) != nil) {
+				continue
+			}
+			safe = append(safe, dir)
+		}
+		// An empty PATH can mean the current working directory.
+		if len(safe) == 0 {
+			safe = []string{os.DevNull}
+		}
+		env[i] = "PATH=" + strings.Join(safe, string(os.PathListSeparator))
+	}
+	return env
 }
 
 // Resolve relative commands before switching to a private working directory.
@@ -92,35 +117,67 @@ func absoluteCommand(repoRoot, command string) (string, error) {
 	return path, nil
 }
 
-// A trusted command name must not allow the reviewed checkout to supply a
-// binary or redirect a symlink. Check the configured location, its parent
-// after directory links are followed, and the final executable. Compare file
-// identities to also handle case-insensitive and aliased checkout paths.
+// Inspect every symlink, including links whose final target is external.
+// Compare directory identities to handle case-insensitive checkout aliases.
+// Resolve ".." only after earlier links, matching executable lookup.
 func checkReviewerLocation(repoRoot, path string) error {
 	root, err := os.Stat(repoRoot)
 	if err != nil {
 		return fmt.Errorf("check repository root: %w", err)
 	}
-	parent, _ := filepath.Split(path)
-	realParent, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return fmt.Errorf("resolve reviewer directory: %w", err)
+	inCheckout := fmt.Errorf("reviewer executable %q must be outside the reviewed checkout", path)
+	components := func(name string) []string {
+		return strings.FieldsFunc(name[len(filepath.VolumeName(name)):], func(r rune) bool {
+			return r == '/' || r == filepath.Separator
+		})
 	}
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return fmt.Errorf("resolve reviewer executable: %w", err)
+	dir := filepath.VolumeName(path) + string(filepath.Separator)
+	pending := components(path)
+	var checkout string
+	if info, err := os.Stat(dir); err != nil {
+		return err
+	} else if os.SameFile(info, root) {
+		return inCheckout
 	}
-	for _, dir := range []string{filepath.Dir(path), realParent, filepath.Dir(target)} {
-		for {
-			if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
-				return fmt.Errorf("reviewer executable %q must be outside the reviewed checkout", path)
-			}
-			next := filepath.Dir(dir)
-			if next == dir {
-				break
-			}
-			dir = next
+	links := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		next := filepath.Join(dir, part)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return fmt.Errorf("resolve reviewer path: %w", err)
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if checkout != "" {
+				return inCheckout
+			}
+			links++
+			if links > 255 {
+				return fmt.Errorf("too many symlinks in reviewer path %q", path)
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return fmt.Errorf("resolve reviewer link: %w", err)
+			}
+			if filepath.IsAbs(target) {
+				dir = filepath.VolumeName(target) + string(filepath.Separator)
+			} else if filepath.VolumeName(target) != "" || os.IsPathSeparator(target[0]) {
+				return fmt.Errorf("ambiguous reviewer link target %q", target)
+			}
+			pending = append(components(target), pending...)
+			continue
+		}
+		if os.SameFile(info, root) {
+			checkout = next
+		} else if part == ".." && dir == checkout {
+			// A user inside the checkout can pin ../trusted-wrapper.
+			checkout = ""
+		}
+		dir = next
+	}
+	if checkout != "" {
+		return inCheckout
 	}
 	return nil
 }
