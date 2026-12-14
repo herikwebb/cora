@@ -289,11 +289,8 @@ func applyCrossExaminations(findings []model.ConsolidatedFinding, examinations [
 			finding.Reviewers = appendUniqueString(finding.Reviewers, examination.Reviewer)
 			open = append(open, finding)
 		case "disproved":
-			// A disproved path cannot demonstrate a regression even if
-			// the examiner echoed the original label.
-			if finding.ChangeRelation == model.ChangeRegression {
-				finding.ChangeRelation = model.ChangeUncertain
-			}
+			// A disproved failure cannot be attributed to either revision.
+			finding.ChangeRelation = model.ChangeUncertain
 			rejected = append(rejected, finding)
 		default:
 			incomplete = true
