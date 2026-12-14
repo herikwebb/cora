@@ -174,3 +174,40 @@ func TestUntrackedReplacementComparesWorkingTreeBytes(t *testing.T) {
 		t.Fatalf("changed line ending = %q, %v", got, err)
 	}
 }
+
+func TestReplacementCheckAndReplayShareIsolatedGitSettings(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	repo := Repo{Root: root}
+	writeGitFile(t, filepath.Join(root, ".gitattributes"), "app.txt filter=stamp\n")
+	gitTest(t, root, "add", ".gitattributes")
+	gitTest(t, root, "commit", "-m", "test(git): request user-defined smudging")
+	gitTest(t, root, "rm", "--cached", "app.txt")
+	writeGitFile(t, filepath.Join(root, "new.txt"), "other change\n")
+	global := filepath.Join(t.TempDir(), "config")
+	writeGitFile(t, global, "[core]\nautocrlf = true\n[filter \"stamp\"]\nsmudge = tr a-z A-Z\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	for _, text := range []string{"base\n", "base\r\n"} {
+		writeGitFile(t, filepath.Join(root, "app.txt"), text)
+		target, err := repo.ResolveTarget(ctx, TargetOptions{Uncommitted: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"new.txt"}
+		if text != "base\n" {
+			want = []string{"app.txt", "new.txt"}
+		}
+		paths, err := repo.ChangedPaths(ctx, target)
+		if err != nil || !slices.Equal(paths, want) {
+			t.Fatalf("changed paths for %q = %v, %v", text, paths, err)
+		}
+		workspace, err := repo.PrepareDisposableWorkspace(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer workspace.Close(ctx)
+		if got, err := os.ReadFile(filepath.Join(workspace.Root, "app.txt")); err != nil || string(got) != text {
+			t.Fatalf("replacement = %q, %v, want %q", got, err, text)
+		}
+	}
+}

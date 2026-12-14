@@ -97,23 +97,20 @@ func readUntracked(source *os.Root, name string) (string, []byte, error) {
 // Text hunk lines always have a prefix, and Git binary data contains no spaces.
 const rawPatchBoundary = "\n# Literal untracked files (no checkout conversion)\n"
 
-func applyWorkingTreePatch(ctx context.Context, root string, patch []byte) (returnErr error) {
+func (w Workspace) applyWorkingTreePatch(ctx context.Context, patch []byte) (returnErr error) {
 	tracked, raw, hasRaw := bytes.Cut(patch, []byte(rawPatchBoundary))
-	apply := func(data []byte) error {
-		return gitInput(ctx, root, data, "apply", "--binary", "--whitespace=nowarn", "-")
-	}
-	if !hasRaw {
-		return apply(tracked)
-	}
-	if len(tracked) > 0 {
-		if err := apply(tracked); err != nil {
+	if !hasRaw || len(tracked) > 0 {
+		if err := gitInput(ctx, w.Root, w.gitEnv, tracked, "apply", "--binary", "--whitespace=nowarn", "-"); err != nil {
 			return err
 		}
+	}
+	if !hasRaw {
+		return nil
 	}
 	// The untracked blobs already contain working-tree bytes. Override attributes
 	// only during their application in the disposable clone. Leave the ordinary
 	// tracked patch and all later reviewer commands under Git's usual rules.
-	clone, err := os.OpenRoot(root)
+	clone, err := os.OpenRoot(w.Root)
 	if err != nil {
 		return err
 	}
@@ -131,7 +128,8 @@ func applyWorkingTreePatch(ctx context.Context, root string, patch []byte) (retu
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return apply(raw)
+	// A captured symlink must become a link or fail materialization.
+	return gitInput(ctx, w.Root, w.gitEnv, raw, "-c", "core.symlinks=true", "apply", "--binary", "--whitespace=nowarn", "-")
 }
 
 // Do not inherit GIT_DIR, GIT_INDEX_FILE, object storage or user filters.

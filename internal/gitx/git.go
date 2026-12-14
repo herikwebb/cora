@@ -28,6 +28,7 @@ type Repo struct {
 type Workspace struct {
 	Root       string
 	repository Repo
+	gitEnv     []string
 	parent     string
 	temporary  bool
 	linked     bool
@@ -151,7 +152,7 @@ func (r Repo) PrepareDisposableWorkspaceSnapshot(ctx context.Context, target mod
 	if !workingTreeTarget(target) {
 		return workspace, nil
 	}
-	err = applyWorkingTreePatch(ctx, workspace.Root, patch)
+	err = workspace.applyWorkingTreePatch(ctx, patch)
 	if err != nil {
 		_ = workspace.Close(context.Background())
 		return Workspace{}, fmt.Errorf("materialize working-tree snapshot: %w", err)
@@ -182,13 +183,18 @@ func (r Repo) createDisposableClone(ctx context.Context, headSHA string) (Worksp
 		_ = os.RemoveAll(parent)
 		return Workspace{}, cause
 	}
-	if _, err := gitBytes(ctx, parent, "clone", "--quiet", "--no-checkout", "--no-hardlinks", "--", r.Root, workspace.Root); err != nil {
+	// Use the same checkout rules as the comparison of untracked replacements.
+	workspace.gitEnv, err = isolatedGitEnvironment(parent)
+	if err != nil {
+		return cleanup(err)
+	}
+	if _, err := gitBytesEnv(ctx, parent, workspace.gitEnv, "clone", "--quiet", "--no-checkout", "--no-hardlinks", "--template=", "--", r.Root, workspace.Root); err != nil {
 		return cleanup(fmt.Errorf("clone disposable workspace: %w", err))
 	}
-	if _, err := gitBytes(ctx, workspace.Root, "remote", "remove", "origin"); err != nil {
+	if _, err := gitBytesEnv(ctx, workspace.Root, workspace.gitEnv, "remote", "remove", "origin"); err != nil {
 		return cleanup(fmt.Errorf("remove disposable workspace remote: %w", err))
 	}
-	if _, err := gitBytes(ctx, workspace.Root, "checkout", "--quiet", "--detach", "--force", headSHA); err != nil {
+	if _, err := gitBytesEnv(ctx, workspace.Root, workspace.gitEnv, "checkout", "--quiet", "--detach", "--force", headSHA); err != nil {
 		return cleanup(fmt.Errorf("checkout disposable workspace: %w", err))
 	}
 	return workspace, nil
@@ -805,8 +811,8 @@ func gitBytesEnv(ctx context.Context, dir string, environment []string, args ...
 	return output, nil
 }
 
-func gitInput(ctx context.Context, dir string, input []byte, args ...string) error {
-	_, stderr, result := gitCapture(ctx, dir, input, args...)
+func gitInput(ctx context.Context, dir string, env []string, input []byte, args ...string) error {
+	_, stderr, result := gitCaptureEnv(ctx, dir, env, input, args...)
 	if result.Err != nil {
 		return errors.New(firstGitError(string(stderr), result.Err))
 	}
