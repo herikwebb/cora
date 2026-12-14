@@ -72,7 +72,7 @@
       }
     },
     "reassessments": {
-      "description": "One explicit recheck per prior finding in a follow-up review. Use null outside a follow-up.",
+      "description": "One explicit recheck per prior finding in a follow-up review. Return null outside a follow-up and for targeted passes that skip the recheck.",
       "type": ["array", "null"],
       "items": {
         "type": "object",

@@ -89,6 +89,12 @@ cat > "$2" <<'REPORT'
 		if err := store.ValidateReviewArtifacts(run, manifest); err != nil {
 			t.Fatal(err)
 		}
+		if manifest.FollowUp != nil {
+			prompt, err := os.ReadFile(filepath.Join(run.Path, "prompt.md"))
+			if err != nil || !bytes.Contains(prompt, []byte(`"reassessments": null`)) {
+				t.Fatalf("follow-up prompt lacks guidance for targeted passes: %v", err)
+			}
+		}
 		return manifest, decision
 	}
 	report := model.ReviewReport{
