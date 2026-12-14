@@ -115,6 +115,65 @@ func TestUncommittedIgnoresUnchangedUntrackedReplacement(t *testing.T) {
 	}
 }
 
+func TestSparseIndexIgnoresUnchangedUntrackedReplacement(t *testing.T) {
+	ctx := context.Background()
+	root := newGitRepository(t)
+	for _, dir := range []string{"docs", "outside"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeGitFile(t, filepath.Join(root, dir, "file"), "before\n")
+	}
+	gitTest(t, root, "add", "docs", "outside")
+	gitTest(t, root, "commit", "-m", "test(git): track files inside and outside the sparse checkout")
+	gitTest(t, root, "sparse-checkout", "set", "--cone", "--sparse-index", "docs")
+	gitTest(t, root, "rm", "--cached", "app.txt")
+	writeGitFile(t, filepath.Join(root, ".git", "info", "attributes"), "app.txt filter=observe\n")
+	gitTest(t, root, "config", "filter.observe.clean", "tee .git/observed | tr a-z A-Z")
+	writeGitFile(t, filepath.Join(root, "docs", "file"), "after\n")
+
+	repo := Repo{Root: root}
+	target, err := repo.ResolveTarget(ctx, TargetOptions{Uncommitted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := repo.ReviewDiff(ctx, target)
+	if err != nil || bytes.Contains(patch, []byte("app.txt")) || bytes.Contains(patch, []byte("outside/file")) {
+		t.Errorf("unexpected sparse patch: %s, %v", patch, err)
+	}
+	if paths, err := repo.ChangedPaths(ctx, target); err != nil || !slices.Equal(paths, []string{"docs/file"}) {
+		t.Errorf("sparse changed paths: %v, %v", paths, err)
+	}
+	if valid, err := repo.VerifyTarget(ctx, target); err != nil || !valid {
+		t.Fatalf("sparse target verification: %v, %v", valid, err)
+	}
+	workspace, err := repo.PrepareDisposableWorkspaceSnapshot(ctx, target, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Close(ctx)
+	for name, want := range map[string]string{"app.txt": "base\n", "docs/file": "after\n", "outside/file": "before\n"} {
+		if got, err := os.ReadFile(filepath.Join(workspace.Root, name)); err != nil || string(got) != want {
+			t.Errorf("snapshot %s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "observed")); !os.IsNotExist(err) {
+		t.Errorf("sparse comparison ran the source clean filter: %v", err)
+	}
+
+	// A real edit outside the sparse cone must still invalidate the patch.
+	if err := os.Mkdir(filepath.Join(root, "outside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeGitFile(t, filepath.Join(root, "outside", "file"), "materialized\n")
+	if valid, err := repo.VerifyTarget(ctx, target); err != nil || valid {
+		t.Fatalf("changed sparse target verification: %v, %v", valid, err)
+	}
+	if paths, err := repo.ChangedPaths(ctx, target); err != nil || !slices.Equal(paths, []string{"docs/file", "outside/file"}) {
+		t.Errorf("materialized changed paths: %v, %v", paths, err)
+	}
+}
+
 func TestUncommittedRetainsChangedUntrackedReplacement(t *testing.T) {
 	for _, tc := range []struct {
 		name, content string
