@@ -970,3 +970,11 @@ func writeCLIFile(t *testing.T, path, contents string) {
 		t.Fatal(err)
 	}
 }
+
+func TestQuotaNotBeforeIgnoresProviderSetupDiagnostics(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	results := []model.ReviewerResult{{Reviewer: "codex", FailureKind: "provider_setup", Error: "could not run Codex --version with /opt/quota resets 11:30am/codex"}}
+	if got := quotaNotBefore(results, map[string]bool{"codex": true}, now, now); len(got) != 0 {
+		t.Fatalf("local setup failure scheduled quota wait: %v", got)
+	}
+}

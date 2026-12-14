@@ -130,6 +130,7 @@ func (c Codex) Review(parent context.Context, request Request) model.ReviewerRes
 	status, err := checkCodex(parent, c.Config.Command, request.WorkDir, env, c.Config.Model, c.Config.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
+		result.FailureKind = "provider_setup"
 		result.Error = err.Error()
 		result.Duration = model.NewDuration(time.Since(started))
 		return result
@@ -290,6 +291,7 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 	status, err := checkCodex(parent, cfg.Command, request.RepoRoot, env, cfg.Model, cfg.Effort, request.AllowAPIBilling)
 	result.Tool, result.ToolVersion, result.Auth = status.Tool, status.ToolVersion, status.Auth
 	if err != nil {
+		result.FailureKind = "provider_setup"
 		result.Error = err.Error()
 		result.ExecutionDuration = model.NewDuration(time.Since(started))
 		return result
@@ -298,6 +300,7 @@ func RunCodexFix(parent context.Context, cfg config.AutoFix, request FixRequest)
 
 	lastMessagePath := filepath.Join(request.RecordDir, "agent.last.txt")
 	if err := preparePrivateFile(lastMessagePath); err != nil {
+		result.FailureKind = "provider_setup"
 		result.Error = "prepare coding-agent output: " + err.Error()
 		result.ExecutionDuration = model.NewDuration(time.Since(started))
 		return result
