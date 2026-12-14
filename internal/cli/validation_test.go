@@ -289,6 +289,43 @@ func pythonTestEnvironment(t *testing.T, source, venv string) ([]string, string)
 	return command, strings.TrimSpace(string(output))
 }
 
+func TestPythonCheckUsesSnapshotWithSharedEnvironment(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "main checkout")
+	writeCLIFile(t, filepath.Join(main, "src", "sample.py"), "value = 'main'\n")
+	gitCLI(t, main, "init", "-b", "main")
+	gitCLI(t, main, "config", "user.name", "CORA Test")
+	gitCLI(t, main, "config", "user.email", "cora@example.invalid")
+	gitCLI(t, main, "add", ".")
+	gitCLI(t, main, "commit", "-m", "test: add a sample Python module")
+	feature := filepath.Join(t.TempDir(), "feature")
+	gitCLI(t, main, "worktree", "add", "--detach", feature, "HEAD")
+	writeCLIFile(t, filepath.Join(feature, "src", "sample.py"), "value = 'feature'\n")
+	snapshot := t.TempDir()
+	writeCLIFile(t, filepath.Join(snapshot, "src", "sample.py"), "value = 'reviewed'\n")
+	venv := filepath.Join(main, ".venv")
+	_, site := pythonTestEnvironment(t, main, venv)
+	writeCLIFile(t, filepath.Join(site, "pytest.py"), "def main():\n    import sample, sys\n    assert sys.argv == ['-c']\n    print(sample.value)\n    return 0\n")
+
+	ctx := context.Background()
+	repo, err := gitx.Discover(ctx, feature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := applyValidationProfiles(ctx, repo, model.Target{}, config.Defaults(), nil, venv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := cfg.Checks[0].Command
+	for _, root := range []string{main, feature} {
+		writeCLIFile(t, filepath.Join(site, "editable.pth"), filepath.Join(root, "src")+"\n")
+		cmd := exec.Command(command[0], command[1:]...)
+		cmd.Dir = snapshot
+		if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "reviewed" {
+			t.Fatalf("shared environment pointing at %q: %v: %s", root, err, out)
+		}
+	}
+}
+
 func TestPythonCheckUsesSnapshotWithEditableInstall(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "checkout")
 	snapshot := t.TempDir()

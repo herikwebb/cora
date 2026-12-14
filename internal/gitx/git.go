@@ -67,6 +67,28 @@ func Discover(ctx context.Context, start string) (Repo, error) {
 	return Repo{Root: filepath.Clean(root), CommonDir: filepath.Clean(common)}, nil
 }
 
+// WorktreeRoots returns the current checkout followed by other registered
+// checkouts. The NUL-delimited format preserves unusual characters in paths.
+func (r Repo) WorktreeRoots(ctx context.Context) ([]string, error) {
+	roots := []string{r.Root}
+	if r.CommonDir == "" {
+		return roots, nil
+	}
+	list, err := gitBytes(ctx, r.Root, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list Git worktrees: %w", err)
+	}
+	fields := splitNUL(list)
+	for i, field := range fields {
+		root, ok := strings.CutPrefix(field, "worktree ")
+		if !ok || root == r.Root || (i+1 < len(fields) && fields[i+1] == "bare") {
+			continue
+		}
+		roots = append(roots, root)
+	}
+	return roots, nil
+}
+
 func (r Repo) ResolveTarget(ctx context.Context, opts TargetOptions) (model.Target, error) {
 	selected := 0
 	if opts.Commit != "" {

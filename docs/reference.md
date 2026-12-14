@@ -427,13 +427,13 @@ The plan checks the path without running the interpreter. Use `plan --json`
 to see the full command, including the embedded pytest launcher.
 
 Review runs pytest in the disposable clone. With a selected interpreter,
-the launcher redirects editable import paths in the original checkout to
-the corresponding paths in the clone. If an import hook bypasses those
-paths and a module from the original checkout remains loaded after tests
-pass, the check fails. Use a dependency-only environment and configure
-pytest's `pythonpath` relative to the project (for example, `src`) in that
-case. This guard covers the pytest process. Tests that spawn interpreters
-must configure their own import paths.
+the launcher redirects editable import paths from any registered Git
+worktree of this repository to the corresponding paths in the clone. If
+an import hook bypasses those paths and a module from a source worktree
+remains loaded after tests pass, the check fails. In that case, use a
+dependency-only environment and configure pytest's `pythonpath` relative
+to the project (for example, `src`). This guard covers the pytest process.
+Tests that spawn interpreters must configure their own import paths.
 
 The tests can modify the host environment. CORA doesn't activate it in
 reviewer sessions, install packages, or copy it into the clone.

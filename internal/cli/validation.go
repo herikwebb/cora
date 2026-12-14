@@ -54,11 +54,15 @@ func applyValidationProfiles(ctx context.Context, repo gitx.Repo, target model.T
 	cfg, err = config.ApplyProfiles(cfg, profiles)
 	if err == nil && useInterpreter {
 		// ApplyProfiles rejects custom or shadowed python-test checks here.
-		// Keep the bootstrap and the source root in the saved command so
-		// retries use exactly the same import policy.
+		// A shared environment may have an editable install from a sibling
+		// worktree. Save all roots so retries use the same import policy.
+		roots, err := repo.WorktreeRoots(ctx)
+		if err != nil {
+			return config.Config{}, nil, err
+		}
 		for i, check := range cfg.Checks {
 			if check.Name == "python-test" {
-				cfg.Checks[i].Command = []string{cfg.PythonInterpreter, "-I", "-c", snapshotPytest, repo.Root}
+				cfg.Checks[i].Command = append([]string{cfg.PythonInterpreter, "-I", "-c", snapshotPytest}, roots...)
 			}
 		}
 	}

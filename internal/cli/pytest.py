@@ -4,7 +4,10 @@ from pathlib import Path
 import sys
 import sysconfig
 
-source = Path(sys.argv.pop()).stat()
+source, *siblings = map(Path, sys.argv[1:])
+del sys.argv[1:]
+# Git can retain registrations for worktrees that no longer exist.
+sources = [source.stat(), *(root.stat() for root in siblings if root.is_dir())]
 snapshot = Path.cwd()
 # The snapshot, the environment or both can be inside the checkout. A venv
 # can even have the checkout itself as its prefix. Exempt just its libraries.
@@ -25,7 +28,7 @@ def checkout_path(path):
             continue
         if any(os.path.samestat(info, other) for other in excluded):
             break
-        if os.path.samestat(info, source):
+        if any(os.path.samestat(info, root) for root in sources):
             return path.relative_to(ancestor)
     return None
 
